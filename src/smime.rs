@@ -15,6 +15,7 @@ use cbc::Decryptor;
 use cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier, RecipientInfo};
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode, EncodePem as _};
