@@ -252,7 +252,7 @@ const SECURITY_ICONS: &[(&str, &str)] = &[
 ];
 const PRIVACY_ICONS: &[(&str, &str)] = &[
     ("Images & external content", icons::SHIELD), ("Read receipts", icons::MAIL), ("Sender pictures", icons::USER),
-    ("Trusted senders", icons::PEOPLE),
+    ("Trusted senders", icons::PEOPLE), ("S/MIME", icons::KEY),
 ];
 const NOTIFICATIONS_ICONS: &[(&str, &str)] = &[
     ("Do not disturb", glyph::MOON), ("New mail", icons::MAIL), ("Calendar notifications", icons::CALENDAR),

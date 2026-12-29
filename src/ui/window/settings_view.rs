@@ -1928,6 +1928,36 @@ impl Shell {
             // Contacts > Import / Export: the vCard file flows of the Contacts view
             "contacts.import" => { self.open_contacts(cx); self.contacts_import_pick(); }
             "contacts.export" => { self.open_contacts(cx); self.contacts_export(cx, None); }
+            // Privacy & security > S/MIME: pick the PEM certificate and its private key, check
+            // the pair and store it in the keystore (src/smime.rs). Key material is never shown.
+            "smime.import" => {
+                let Some(files) = crate::automation::pick_files().filter(|f| !f.is_empty()) else { return };
+                let mut cert: Option<Vec<u8>> = None;
+                let mut key: Option<Vec<u8>> = None;
+                for f in files {
+                    let bytes = match std::fs::read(&f) {
+                        Ok(b) => b,
+                        Err(e) => { self.status = Status::error(format!("Could not read {}: {e}", f.display())); return; }
+                    };
+                    if cert.is_none() && crate::smime::certificate(&bytes).is_ok() { cert = Some(bytes.clone()); }
+                    if key.is_none() && crate::smime::private_key(&bytes).is_ok() { key = Some(bytes); }
+                }
+                self.status = match (cert, key) {
+                    (Some(c), Some(k)) => match crate::smime::import_pem(&c, &k) {
+                        Ok(info) => Status::success(format!("S/MIME key imported for {}.", info.subject)),
+                        Err(e) => Status::error(format!("Not imported: {e}")),
+                    },
+                    _ => Status::error("Choose the PEM certificate and its private key (two files)."),
+                };
+                if let Some(p) = self.settings_page.as_mut() { p.load(); }
+                cx.request_redraw_all();
+            }
+            "smime.remove" => {
+                crate::smime::clear_key();
+                self.status = Status::success("S/MIME key removed.");
+                if let Some(p) = self.settings_page.as_mut() { p.load(); }
+                cx.request_redraw_all();
+            }
             "mailapp.calendar.defaults" => {
                 if self.settings_page.as_ref().is_some_and(|p| p.store) && !self.background {
                     crate::protocol_links::open_calendar_defaults();

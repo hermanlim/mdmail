@@ -10,18 +10,16 @@
 //! material; a failed decrypt leaves the message exactly as the server sent it
 //! (no text, the `smime.p7m` attachment still listed).
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
-
 use base64::Engine as _;
 use cbc::Decryptor;
 use cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier, RecipientInfo};
 use der::asn1::ObjectIdentifier;
-use der::{Decode, Encode};
-use rsa::pkcs1::DecodeRsaPrivateKey;
-use rsa::pkcs8::DecodePrivateKey;
+use der::{Decode, Encode, EncodePem as _};
+use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
+use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
+use rsa::traits::PublicKeyParts;
 use rsa::{Oaep, Pkcs1v15Encrypt, RsaPrivateKey};
 use serde_json::{json, Value};
 use sha1::Sha1;
@@ -279,33 +277,190 @@ pub struct Key {
     pub key: RsaPrivateKey,
 }
 
-/// Environment overrides: paths to a PEM certificate and PEM private key, so a key
-/// can be supplied before any Settings import UI exists. Both must be set.
+/// Environment overrides: paths to a PEM certificate and PEM private key. Both must
+/// be set; they win over every stored copy (scripted runs, tests).
 pub const CERT_ENV: &str = "MDMAIL_SMIME_CERT";
 pub const KEY_ENV: &str = "MDMAIL_SMIME_KEY";
 
-static STORE: OnceLock<Option<Key>> = OnceLock::new();
+/// The keystore entry names (`secrets.rs`: macOS Keychain, Windows Credential
+/// Manager, Linux Secret Service — one pair per profile). The values are PEM text;
+/// they never touch mdmail's disk files and are never logged.
+pub const SECRET_CERT: &str = "smime-cert";
+pub const SECRET_KEY: &str = "smime-key";
 
-/// Resolve the key/cert from the env override, else `config_dir()/smime/{cert,key}.pem`.
-/// `None` when neither is present or either fails to parse (the reader then simply
-/// does not decrypt, leaving the message as the server sent it).
-fn resolve() -> Option<Key> {
-    let (cert_path, key_path) = match (std::env::var(CERT_ENV), std::env::var(KEY_ENV)) {
-        (Ok(c), Ok(k)) if !c.is_empty() && !k.is_empty() => (PathBuf::from(c), PathBuf::from(k)),
-        _ => {
-            let dir = crate::config_dir().join("smime");
-            (dir.join("cert.pem"), dir.join("key.pem"))
-        }
-    };
-    let cert = certificate(&std::fs::read(&cert_path).ok()?).ok()?;
-    let key = private_key(&std::fs::read(&key_path).ok()?).ok()?;
-    Some(Key { cert, key })
+/// What Settings shows about the configured certificate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertInfo {
+    /// "Common Name <e-mail>" (either may be absent).
+    pub subject: String,
+    /// `notAfter`, as `YYYY-MM-DD` (UTC).
+    pub not_after: String,
+    /// `notAfter` is already in the past.
+    pub expired: bool,
 }
 
-/// The loaded key/cert, cached for the process lifetime (there is no UI to change it
-/// yet in this stage; a change needs a restart). `None` when not configured.
-pub fn load() -> Option<&'static Key> {
-    STORE.get_or_init(resolve).as_ref()
+/// Resolve the key/cert: the keystore entries first (what Settings imports), then the
+/// env override, then `config_dir()/smime/{cert,key}.pem`. `None` when nothing is
+/// configured or a pair does not parse (the reader then simply does not decrypt).
+fn resolve() -> Option<Key> {
+    if let (Some(c), Some(k)) = (crate::secrets::get(SECRET_CERT), crate::secrets::get(SECRET_KEY)) {
+        if let Ok(pair) = pair_of(c.as_bytes(), k.as_bytes()) {
+            return Some(pair);
+        }
+    }
+    if let (Ok(c), Ok(k)) = (std::env::var(CERT_ENV), std::env::var(KEY_ENV)) {
+        if !c.is_empty() && !k.is_empty() {
+            let (Ok(cb), Ok(kb)) = (std::fs::read(&c), std::fs::read(&k)) else { return None };
+            if let Ok(pair) = pair_of(&cb, &kb) {
+                return Some(pair);
+            }
+        }
+    }
+    let dir = crate::config_dir().join("smime");
+    let (Ok(cb), Ok(kb)) = (std::fs::read(dir.join("cert.pem")), std::fs::read(dir.join("key.pem"))) else {
+        return None;
+    };
+    pair_of(&cb, &kb).ok()
+}
+
+/// The loaded key/cert, resolved fresh on every call (no process-lifetime cache), so
+/// an import or removal in Settings applies without a restart. `None` when nothing is
+/// configured or the stored pair does not parse.
+pub fn load() -> Option<Key> {
+    resolve()
+}
+
+/// A stored pair is always plain PEM (the keystore is the protection). The key must be
+/// an unencrypted PKCS#8 or PKCS#1 PEM/DER — a passphrase-protected key is not
+/// accepted (the import UI takes unencrypted keys only).
+fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
+    let cert = certificate(cert_bytes)?;
+    let key = private_key(key_bytes)?;
+    check_pair(&cert, &key)?;
+    Ok(Key { cert, key })
+}
+
+/// The key must belong to the certificate; importing a mismatched pair would only
+/// fail later, silently, on every message.
+fn check_pair(cert: &Certificate, key: &RsaPrivateKey) -> Result<(), String> {
+    let spki = &cert.tbs_certificate.subject_public_key_info;
+    let cert_pub = rsa::RsaPublicKey::from_pkcs1_der(spki.subject_public_key.raw_bytes())
+        .map_err(|e| format!("certificate public key: {e}"))?;
+    if cert_pub.n() != key.to_public_key().n() || cert_pub.e() != key.to_public_key().e() {
+        return Err("the private key does not match this certificate".into());
+    }
+    Ok(())
+}
+
+fn attr_text(atv: &x509_cert::attr::AttributeTypeAndValue) -> Option<String> {
+    use der::asn1::{Ia5String, PrintableString, Utf8StringRef};
+    if let Ok(s) = atv.value.decode_as::<Utf8StringRef>() {
+        return Some(s.as_str().to_string());
+    }
+    if let Ok(s) = atv.value.decode_as::<PrintableString>() {
+        return Some(s.as_str().to_string());
+    }
+    if let Ok(s) = atv.value.decode_as::<Ia5String>() {
+        return Some(s.as_str().to_string());
+    }
+    None
+}
+
+/// "CN <email>" from the certificate subject (email is what an S/MIME sender sees).
+fn subject_of(cert: &Certificate) -> String {
+    const OID_CN: &str = "2.5.4.3";
+    const OID_EMAIL: &str = "1.2.840.113549.1.9.1";
+    let (mut cn, mut email) = (None, None);
+    for rdn in &cert.tbs_certificate.subject.0 {
+        for atv in rdn.0.iter() {
+            if atv.oid == oid(OID_CN) && cn.is_none() {
+                cn = attr_text(atv);
+            } else if atv.oid == oid(OID_EMAIL) && email.is_none() {
+                email = attr_text(atv);
+            }
+        }
+    }
+    match (cn, email) {
+        (Some(c), Some(e)) => format!("{c} <{e}>"),
+        (None, Some(e)) => e,
+        (Some(c), None) => c,
+        (None, None) => "(no subject)".into(),
+    }
+}
+
+/// Howard Hinnant's `civil_from_days`, UTC.
+fn ymd_from_unix(secs: i64) -> (i64, u32, u32) {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (y + i64::from(m <= 2), m, d)
+}
+
+fn cert_info(cert: &Certificate) -> Result<CertInfo, String> {
+    let secs = cert
+        .tbs_certificate
+        .validity
+        .not_after
+        .to_unix_duration()
+        .as_secs() as i64;
+    let (y, m, d) = ymd_from_unix(secs);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    Ok(CertInfo {
+        subject: subject_of(cert),
+        not_after: format!("{y:04}-{m:02}-{d:02}"),
+        expired: secs <= now,
+    })
+}
+
+fn store_pair(pair: &Key) -> Result<CertInfo, String> {
+    let cert_pem = pair.cert.to_pem(LineEnding::LF).map_err(|e| format!("certificate PEM: {e}"))?;
+    let key_pem = pair.key.to_pkcs8_pem(LineEnding::LF).map_err(|e| format!("private key PEM: {e}"))?;
+    if !crate::secrets::set(SECRET_CERT, &cert_pem) || !crate::secrets::set(SECRET_KEY, key_pem.as_str()) {
+        return Err("the system keystore refused the key".into());
+    }
+    cert_info(&pair.cert)
+}
+
+/// Import a certificate (PEM or DER) and its unencrypted RSA private key (PKCS#8 or
+/// PKCS#1 PEM, or DER). The pair is checked against each other, stored in the keystore
+/// and used from the next message on. Key material is never logged.
+pub fn import_pem(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<CertInfo, String> {
+    let cert = certificate(cert_bytes)?;
+    let key = private_key(key_bytes)?;
+    check_pair(&cert, &key)?;
+    store_pair(&Key { cert, key })
+}
+
+/// Forget the stored key (removes the keystore entries) and stop decrypting at once.
+/// An env or file override, if one is in force, still applies.
+pub fn clear_key() {
+    crate::secrets::delete(SECRET_CERT);
+    crate::secrets::delete(SECRET_KEY);
+}
+
+/// Whether a key imported through Settings is in the keystore.
+pub fn stored() -> bool {
+    crate::secrets::exists(SECRET_CERT) && crate::secrets::exists(SECRET_KEY)
+}
+
+/// The configured certificate as Settings shows it (`None` when no usable key is set).
+pub fn info() -> Option<CertInfo> {
+    cert_info(&load()?.cert).ok()
+}
+
+/// Decrypt `p7m` with the configured key, if any (no key and a failed decrypt are the
+/// same `None` here: the reader leaves the message as the server sent it either way).
+pub fn decrypt_stored(p7m: &[u8]) -> Option<Vec<u8>> {
+    let key = load()?;
+    decrypt(p7m, &key.cert, &key.key).ok()
 }
 
 // ---- message-path wiring ----------------------------------------------------
@@ -438,14 +593,13 @@ pub fn expand_message(c: &Client, message: &mut Value) {
     if !is_encrypted(message) {
         return;
     }
-    let Some(key) = load() else { return };
     let Some(blob) = message["blobId"].as_str().filter(|b| !b.is_empty()).map(str::to_string) else {
         return;
     };
     let Ok(bytes) = c.download_capped(&c.account, &blob, "application/pkcs7-mime", MAX_P7M_BYTES) else {
         return;
     };
-    let Ok(inner) = decrypt(&bytes, &key.cert, &key.key) else { return };
+    let Some(inner) = decrypt_stored(&bytes) else { return };
     let Some(decoded) = decode_inner(&inner) else { return };
     apply(message, &blob, decoded);
 }
@@ -453,6 +607,7 @@ pub fn expand_message(c: &Client, message: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn test_cert() -> Certificate {
         certificate(include_bytes!("../tests/fixtures/smime/cert.pem")).unwrap()
@@ -584,5 +739,79 @@ mod tests {
             }
         });
         assert!(is_encrypted(&m));
+    }
+
+    // ---- key store (the in-memory secrets backend under cfg(test)) -------------
+
+    /// The store is process-global; these tests take turns.
+    static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+    /// `MDMAIL_SMIME_CERT`/`_KEY` set in the environment is a fallback after the store.
+    fn env_override() -> bool {
+        std::env::var_os(CERT_ENV).is_some() || std::env::var_os(KEY_ENV).is_some()
+    }
+
+    #[test]
+    fn import_stores_the_key_and_decrypts_with_it() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if env_override() {
+            return;
+        }
+        clear_key();
+        assert!(info().is_none());
+        assert!(!stored());
+        let i = import_pem(
+            include_bytes!("../tests/fixtures/smime/cert.pem"),
+            include_bytes!("../tests/fixtures/smime/key.pem"),
+        )
+        .unwrap();
+        assert_eq!(i.subject, "mdmail smime test");
+        assert_eq!(i.not_after.len(), 10);
+        assert!(!i.expired);
+        assert!(stored());
+        assert_eq!(info().as_ref(), Some(&i));
+        assert_eq!(
+            decrypt_stored(include_bytes!("../tests/fixtures/smime/a_256_iss.p7m")).unwrap(),
+            include_bytes!("../tests/fixtures/smime/attach.eml")
+        );
+        clear_key();
+        assert!(info().is_none());
+        assert!(!stored());
+        assert!(decrypt_stored(include_bytes!("../tests/fixtures/smime/a_256_iss.p7m")).is_none());
+    }
+
+    #[test]
+    fn import_rejects_a_key_that_does_not_match_the_certificate() {
+        let err = import_pem(
+            include_bytes!("../tests/fixtures/smime/cert.pem"),
+            include_bytes!("../tests/fixtures/smime/other_key.pem"),
+        )
+        .unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+    }
+
+    #[test]
+    fn import_rejects_a_passphrase_protected_key() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // unencrypted keys only: an encrypted PKCS#8 key fails to parse, not silently
+        let err = import_pem(
+            include_bytes!("../tests/fixtures/smime/cert.pem"),
+            b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nZm9v\n-----END ENCRYPTED PRIVATE KEY-----\n",
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn import_accepts_a_pkcs1_key_and_a_der_certificate() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if env_override() {
+            return;
+        }
+        let cert = certificate(include_bytes!("../tests/fixtures/smime/cert.pem")).unwrap();
+        let der = cert.to_der().unwrap();
+        let i = import_pem(&der, include_bytes!("../tests/fixtures/smime/key_pkcs1.pem")).unwrap();
+        assert_eq!(i.subject, "mdmail smime test");
+        clear_key();
     }
 }
