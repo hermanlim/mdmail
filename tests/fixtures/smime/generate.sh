@@ -17,6 +17,10 @@ openssl req -x509 -newkey rsa:2048 -keyout "$WORK/key.pem" -out "$WORK/cert.pem"
   -addext "subjectKeyIdentifier=hash" -addext "keyUsage=keyEncipherment" 2>/dev/null
 # PKCS#1 ("BEGIN RSA PRIVATE KEY") variant
 openssl rsa -in "$WORK/key.pem" -out "$WORK/key_pkcs1.pem" -traditional 2>/dev/null
+# passphrase-encrypted PKCS#8 ("BEGIN ENCRYPTED PRIVATE KEY"), passphrase smime-fixture:
+# AES-256-CBC + HMAC-SHA256 (OpenSSL 3 default) and 3DES-CBC + HMAC-SHA1 (macOS LibreSSL pkcs12 -nocerts)
+openssl pkcs8 -topk8 -in "$WORK/key.pem" -v2 aes-256-cbc -passout pass:smime-fixture -out "$WORK/key_enc.pem"
+openssl pkcs8 -topk8 -in "$WORK/key.pem" -v2 des-ede3-cbc -v2prf hmacWithSHA1 -passout pass:smime-fixture -out "$WORK/key_3des_sha1.pem"
 # a second, unrelated key/cert for the "wrong recipient" negative test
 openssl req -x509 -newkey rsa:2048 -keyout "$WORK/other_key.pem" -out "$WORK/other_cert.pem" \
   -days 3650 -nodes -subj "/CN=mdmail smime other/O=mdmail-fork" \
@@ -95,6 +99,8 @@ openssl cms -encrypt -binary -in multipart.eml -out m_128_iss.smime \
 cp "$WORK/cert.pem"       "$OUT/cert.pem"
 cp "$WORK/key.pem"        "$OUT/key.pem"
 cp "$WORK/key_pkcs1.pem"  "$OUT/key_pkcs1.pem"
+cp "$WORK/key_enc.pem"    "$OUT/key_enc.pem"
+cp "$WORK/key_3des_sha1.pem" "$OUT/key_3des_sha1.pem"
 cp "$WORK/other_cert.pem" "$OUT/other_cert.pem"
 cp "$WORK/other_key.pem"  "$OUT/other_key.pem"
 cp "$WORK/multipart.eml"  "$OUT/multipart.eml"

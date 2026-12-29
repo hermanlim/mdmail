@@ -1001,6 +1001,24 @@ AAECAwQ=\r\n\
     }
 
     #[test]
+    fn import_unlocks_a_3des_sha1_key() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if env_override() {
+            return;
+        }
+        // macOS / LibreSSL `openssl pkcs12 -nocerts` writes PBES2 3DES-CBC with PBKDF2's
+        // PRF omitted (= HMAC-SHA1): needs the pkcs8 "sha1-insecure" feature.
+        let i = import_pem(
+            include_bytes!("../tests/fixtures/smime/cert.pem"),
+            include_bytes!("../tests/fixtures/smime/key_3des_sha1.pem"),
+            Some("smime-fixture"),
+        )
+        .unwrap();
+        assert_eq!(i.subject, "mdmail smime test");
+        clear_key();
+    }
+
+    #[test]
     fn import_accepts_pem_with_openssl_bag_attributes() {
         let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if env_override() {
