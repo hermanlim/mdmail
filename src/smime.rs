@@ -15,7 +15,7 @@ use cbc::Decryptor;
 use cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier, RecipientInfo};
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 use std::sync::OnceLock;
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode, EncodePem as _};
@@ -335,7 +335,7 @@ fn resolve() -> Option<Key> {
     }
     // macOS: no key imported in mdmail, so use the login Keychain's S/MIME identity —
     // the same certificate and private key Apple Mail reads with.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     if let Some(pair) = keychain_identity() {
         return Some(pair);
     }
@@ -376,13 +376,13 @@ fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
 /// (PKCS#1 DER for RSA). Reading the private key makes macOS ask the user once
 /// ("mdmail wants to access the key"); the mdmail Dev-signed app remembers the answer.
 /// Cached for the process (first successful read, or first refusal).
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 fn keychain_identity() -> Option<Key> {
     static IDENTITY: OnceLock<Option<Key>> = OnceLock::new();
     IDENTITY.get_or_init(read_keychain_identity).clone()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 fn read_keychain_identity() -> Option<Key> {
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult};
     let results = ItemSearchOptions::new()
