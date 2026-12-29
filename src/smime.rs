@@ -15,6 +15,7 @@ use cbc::Decryptor;
 use cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier, RecipientInfo};
+use std::sync::OnceLock;
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode, EncodePem as _};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
@@ -331,6 +332,12 @@ fn resolve() -> Option<Key> {
             return Some(pair);
         }
     }
+    // macOS: no key imported in mdmail, so use the login Keychain's S/MIME identity —
+    // the same certificate and private key Apple Mail reads with.
+    #[cfg(target_os = "macos")]
+    if let Some(pair) = keychain_identity() {
+        return Some(pair);
+    }
     if let (Ok(c), Ok(k)) = (std::env::var(CERT_ENV), std::env::var(KEY_ENV)) {
         if !c.is_empty() && !k.is_empty() {
             let (Ok(cb), Ok(kb)) = (std::fs::read(&c), std::fs::read(&k)) else { return None };
@@ -359,6 +366,44 @@ fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
     let key = unlock_key(key_bytes, None)?;
     check_pair(&cert, &key)?;
     Ok(Key { cert, key })
+}
+
+/// macOS: the S/MIME identity already in the login Keychain (the one Apple Mail uses).
+/// With no key imported in mdmail's own keystore, mdmail reads that identity through
+/// the Security framework: the certificate from SecIdentityCopyCertificate and the
+/// RSA private key from SecIdentityCopyPrivateKey -> SecKeyCopyExternalRepresentation
+/// (PKCS#1 DER for RSA). Reading the private key makes macOS ask the user once
+/// ("mdmail wants to access the key"); the mdmail Dev-signed app remembers the answer.
+/// Cached for the process (first successful read, or first refusal).
+#[cfg(target_os = "macos")]
+fn keychain_identity() -> Option<Key> {
+    static IDENTITY: OnceLock<Option<Key>> = OnceLock::new();
+    IDENTITY.get_or_init(read_keychain_identity).clone()
+}
+
+#[cfg(target_os = "macos")]
+fn read_keychain_identity() -> Option<Key> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult};
+    let results = ItemSearchOptions::new()
+        .class(ItemClass::identity())
+        .load_refs(true)
+        .limit(Limit::All)
+        .search()
+        .ok()?;
+    for result in results {
+        let SearchResult::Ref(Reference::Identity(identity)) = result else { continue };
+        let Ok(cert_ref) = identity.certificate() else { continue };
+        let Ok(cert) = certificate(&cert_ref.to_der()) else { continue };
+        let Ok(sec_key) = identity.private_key() else { continue };
+        let Some(ext) = sec_key.external_representation() else { continue };
+        let bytes = ext.bytes();
+        let key = RsaPrivateKey::from_pkcs1_der(bytes).ok().or_else(|| RsaPrivateKey::from_pkcs8_der(bytes).ok());
+        let Some(key) = key else { continue };
+        if check_pair(&cert, &key).is_ok() {
+            return Some(Key { cert, key });
+        }
+    }
+    None
 }
 
 /// Parse the private key (PKCS#8 or PKCS#1, PEM or DER). A passphrase-encrypted
