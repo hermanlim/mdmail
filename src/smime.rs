@@ -59,15 +59,34 @@ struct OaepParams {
 
 // ---- key / cert loading ----------------------------------------------------
 
+/// The base64 body of the first PEM block whose BEGIN line contains `label`
+/// ("CERTIFICATE", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY"). Text around the block
+/// is ignored: `openssl pkcs12 -clcerts/-nocerts` writes "Bag Attributes",
+/// "friendlyName", "localKeyID" and "Key Attributes" lines before the PEM.
+fn pem_body(text: &str, label: &str) -> Option<String> {
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
+        let t = l.trim();
+        if t.starts_with("-----BEGIN") && t.ends_with("-----") && t.contains(label) {
+            let mut b64 = String::new();
+            for l in lines.by_ref() {
+                let t = l.trim();
+                if t.starts_with("-----END") {
+                    return Some(b64);
+                }
+                b64.push_str(t);
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// Parse a certificate from DER, or from a PEM-armoured `-----BEGIN CERTIFICATE-----`.
 pub fn certificate(pem_or_der: &[u8]) -> Result<Certificate, String> {
     let text = String::from_utf8_lossy(pem_or_der);
     let der: Vec<u8> = if text.contains("-----BEGIN") {
-        let b64: String = text
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("-----"))
-            .map(|l| l.trim())
-            .collect();
+        let b64 = pem_body(&text, "CERTIFICATE").ok_or("certificate: no PEM CERTIFICATE block found")?;
         base64::engine::general_purpose::STANDARD
             .decode(b64.as_bytes())
             .map_err(|e| format!("certificate base64: {e}"))?
@@ -83,10 +102,14 @@ pub fn certificate(pem_or_der: &[u8]) -> Result<Certificate, String> {
 pub fn private_key(pem_or_der: &[u8]) -> Result<RsaPrivateKey, String> {
     let text = String::from_utf8_lossy(pem_or_der);
     if text.contains("-----BEGIN") {
-        if let Ok(k) = RsaPrivateKey::from_pkcs8_pem(&text) {
+        let b64 = pem_body(&text, "PRIVATE KEY").ok_or("private key: no PEM PRIVATE KEY block found")?;
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| format!("private key base64: {e}"))?;
+        if let Ok(k) = RsaPrivateKey::from_pkcs8_der(&der) {
             return Ok(k);
         }
-        if let Ok(k) = RsaPrivateKey::from_pkcs1_pem(&text) {
+        if let Ok(k) = RsaPrivateKey::from_pkcs1_der(&der) {
             return Ok(k);
         }
         return Err("private key is neither PKCS#8 nor PKCS#1 PEM".into());
@@ -349,11 +372,7 @@ fn unlock_key(key_bytes: &[u8], passphrase: Option<&str>) -> Result<RsaPrivateKe
     let Some(pass) = passphrase.filter(|p| !p.is_empty()) else {
         return Err("this key is passphrase-protected: enter its passphrase".into());
     };
-    let b64: String = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("-----"))
-        .map(str::trim)
-        .collect();
+    let b64 = pem_body(&text, "ENCRYPTED PRIVATE KEY").ok_or("encrypted key: no PEM ENCRYPTED PRIVATE KEY block found")?;
     let der = base64::engine::general_purpose::STANDARD
         .decode(b64.as_bytes())
         .map_err(|e| format!("encrypted key base64: {e}"))?;
@@ -977,6 +996,22 @@ AAECAwQ=\r\n\
             return;
         }
         let i = import_pem(cert, key, Some("smime-fixture")).unwrap();
+        assert_eq!(i.subject, "mdmail smime test");
+        clear_key();
+    }
+
+    #[test]
+    fn import_accepts_pem_with_openssl_bag_attributes() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if env_override() {
+            return;
+        }
+        // what `openssl pkcs12 -clcerts -nokeys` / `-nocerts` write before the PEM
+        let mut cert = b"Bag Attributes\n    friendlyName: x\n    localKeyID: 01 02\n".to_vec();
+        cert.extend_from_slice(include_bytes!("../tests/fixtures/smime/cert.pem"));
+        let mut key = b"Bag Attributes\n    localKeyID: 01 02\nKey Attributes: <No Attributes>\n".to_vec();
+        key.extend_from_slice(include_bytes!("../tests/fixtures/smime/key_enc.pem"));
+        let i = import_pem(&cert, &key, Some("smime-fixture")).unwrap();
         assert_eq!(i.subject, "mdmail smime test");
         clear_key();
     }
