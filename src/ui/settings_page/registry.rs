@@ -248,11 +248,11 @@ const ACCOUNT_ICONS: &[(&str, &str)] = &[
 const SECURITY_ICONS: &[(&str, &str)] = &[
     ("Sign-in", icons::KEY), (security::OWN_CLIENT, icons::GEAR), ("Use your mail in other apps", icons::MONITOR),
     ("App passwords", icons::KEY), ("API keys", glyph::CODE), ("Masked addresses", icons::MAIL),
-    ("Encryption at rest", icons::LOCK), ("Public keys", icons::KEY), ("Stalwart admin", icons::SHIELD),
+    ("Encryption at rest", icons::LOCK), ("Public keys", icons::KEY), ("S/MIME key", icons::KEY), ("Stalwart admin", icons::SHIELD),
 ];
 const PRIVACY_ICONS: &[(&str, &str)] = &[
     ("Images & external content", icons::SHIELD), ("Read receipts", icons::MAIL), ("Sender pictures", icons::USER),
-    ("Trusted senders", icons::PEOPLE), ("S/MIME", icons::KEY),
+    ("Trusted senders", icons::PEOPLE),
 ];
 const NOTIFICATIONS_ICONS: &[(&str, &str)] = &[
     ("Do not disturb", glyph::MOON), ("New mail", icons::MAIL), ("Calendar notifications", icons::CALENDAR),

@@ -1318,6 +1318,54 @@ impl Shell {
         };
     }
 
+    /// Password & sign-in > S/MIME key: the import form's file picker, for the certificate (`cert`)
+    /// or the private key. The picked path is shown in the form's row; nothing is read yet.
+    pub(super) fn settings_smime_pick(&mut self, cx: &mut Cx<'_, Msg>, cert: bool) {
+        let Some(path) = crate::automation::pick_files().and_then(|v| v.into_iter().next()) else { return };
+        let path = path.to_string_lossy().into_owned();
+        {
+            let cache = self.settings_cache();
+            let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cert { k.sec.smime_cert = path; } else { k.sec.smime_key = path; }
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
+    /// Password & sign-in > S/MIME key > Import: read the two chosen files from the form and
+    /// import them into the system keystore. The file bytes are never logged or kept after; the
+    /// Result is the status line. (The stored key is an unencrypted PKCS#8/PKCS#1 key: a
+    /// passphrase-protected key is rejected by `import_pem`, matching src/smime.rs.)
+    pub(super) fn settings_smime_import(&mut self, cx: &mut Cx<'_, Msg>) {
+        let cache = self.settings_cache();
+        let (cert_path, key_path) = {
+            let k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            (k.sec.smime_cert.trim().to_owned(), k.sec.smime_key.trim().to_owned())
+        };
+        if cert_path.is_empty() || key_path.is_empty() {
+            self.status = Status::error("Choose the certificate file and the private key file.");
+            cx.request_redraw_all();
+            return;
+        }
+        let imported = (|| -> Result<crate::smime::CertInfo, String> {
+            let cert = std::fs::read(&cert_path).map_err(|e| format!("Could not read the certificate file: {e}"))?;
+            let key = std::fs::read(&key_path).map_err(|e| format!("Could not read the private key file: {e}"))?;
+            crate::smime::import_pem(&cert, &key)
+        })();
+        match imported {
+            Ok(info) => {
+                // the form closes and its fields are cleared
+                let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+                k.sec.smime_form = false;
+                k.sec.smime_cert.clear(); k.sec.smime_key.clear();
+                self.status = Status::success(format!("S/MIME key imported: {} (expires {}).", info.subject, info.not_after));
+            }
+            Err(e) => self.status = Status::error(e),
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
     /// A notice from the settings store (the status line).
     pub(crate) fn settings_notice(&mut self, cx: &mut Cx<'_, Msg>, text: &str) {
         self.status = text.into();
@@ -1794,6 +1842,12 @@ impl Shell {
                 let two_step = self.srv.lock().unwrap_or_else(|e| e.into_inner()).sec.otp_enabled;
                 self.repair_account_for(cx, &account, Some(dock::RepairReturn { tab: crate::settings::page::SECURITY, hint: None, two_step, sso: false }));
             }
+            // S/MIME key: the import form's two file pickers and its Import (local, no server)
+            "server.sec.smime.cert" | "server.sec.smime.key" => {
+                self.settings_smime_pick(cx, key == "server.sec.smime.cert");
+                cx.request_redraw_all();
+            }
+            "server.sec.smime.import" => self.settings_smime_import(cx),
             "server.rule.reload" => {
                 self.settings_server_tab.clear();
                 self.settings_server_load();
@@ -1928,36 +1982,6 @@ impl Shell {
             // Contacts > Import / Export: the vCard file flows of the Contacts view
             "contacts.import" => { self.open_contacts(cx); self.contacts_import_pick(); }
             "contacts.export" => { self.open_contacts(cx); self.contacts_export(cx, None); }
-            // Privacy & security > S/MIME: pick the PEM certificate and its private key, check
-            // the pair and store it in the keystore (src/smime.rs). Key material is never shown.
-            "smime.import" => {
-                let Some(files) = crate::automation::pick_files().filter(|f| !f.is_empty()) else { return };
-                let mut cert: Option<Vec<u8>> = None;
-                let mut key: Option<Vec<u8>> = None;
-                for f in files {
-                    let bytes = match std::fs::read(&f) {
-                        Ok(b) => b,
-                        Err(e) => { self.status = Status::error(format!("Could not read {}: {e}", f.display())); return; }
-                    };
-                    if cert.is_none() && crate::smime::certificate(&bytes).is_ok() { cert = Some(bytes.clone()); }
-                    if key.is_none() && crate::smime::private_key(&bytes).is_ok() { key = Some(bytes); }
-                }
-                self.status = match (cert, key) {
-                    (Some(c), Some(k)) => match crate::smime::import_pem(&c, &k) {
-                        Ok(info) => Status::success(format!("S/MIME key imported for {}.", info.subject)),
-                        Err(e) => Status::error(format!("Not imported: {e}")),
-                    },
-                    _ => Status::error("Choose the PEM certificate and its private key (two files)."),
-                };
-                if let Some(p) = self.settings_page.as_mut() { p.load(); }
-                cx.request_redraw_all();
-            }
-            "smime.remove" => {
-                crate::smime::clear_key();
-                self.status = Status::success("S/MIME key removed.");
-                if let Some(p) = self.settings_page.as_mut() { p.load(); }
-                cx.request_redraw_all();
-            }
             "mailapp.calendar.defaults" => {
                 if self.settings_page.as_ref().is_some_and(|p| p.store) && !self.background {
                     crate::protocol_links::open_calendar_defaults();

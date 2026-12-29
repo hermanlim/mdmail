@@ -1792,18 +1792,6 @@ impl Settings {
                     if let (Some(refresh), Some(junk)) = (out.iter().position(|r| r.key == "avatars.refresh"), out.iter().position(|r| r.key == "showAvatarsInJunk")) {
                         if junk > refresh { let r = out.remove(junk); out.insert(refresh, r); }
                     }
-                    // S/MIME: decrypt encrypted-at-rest messages with a personal key, kept in
-                    // the system keystore (src/smime.rs); imported through the picker, never shown.
-                    let smime_info = if indexing { None } else { crate::smime::info() };
-                    out.push(row("section", "", "S/MIME", "Decrypt encrypted-at-rest messages with your personal certificate and private key, kept in the system keystore."));
-                    if let Some(i) = &smime_info {
-                        let when = if i.expired { format!("expired {}", i.not_after) } else { format!("expires {}", i.not_after) };
-                        out.push(text("value", "smime.status", "Certificate", "", &format!("{} ({when})", i.subject)));
-                        out.push(text("button", "smime.remove", "Remove key", "Forget the stored S/MIME key.", "Remove"));
-                    } else {
-                        out.push(text("value", "smime.status", "Certificate", "", "No key installed"));
-                    }
-                    out.push(text("button", "smime.import", "Import S/MIME key", "Choose the PEM certificate and its unencrypted private key (PKCS#8 or PKCS#1), two files.", "Import\u{2026}"));
                 }
                 if tab == "general" {
                     // mdmail is in English and follows Windows' time zone: the heading names what is here
