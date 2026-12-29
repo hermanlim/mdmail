@@ -259,9 +259,11 @@ fn synthetic(parent: &str, index: usize, a: &Attachment) -> Value {
 pub const SHOWN_FIELD: &str = "_tnefAttachments";
 
 /// The attachments the reader lists for message `m`: the files inside its winmail.dat once it
-/// was expanded, else its own.
+/// was expanded, else the files inside a decrypted S/MIME message, else its own.
 pub fn shown_attachments(m: &Value) -> &Value {
-    if m[SHOWN_FIELD].is_array() { &m[SHOWN_FIELD] } else { &m["attachments"] }
+    if m[SHOWN_FIELD].is_array() { return &m[SHOWN_FIELD]; }
+    if m[crate::smime::SHOWN_FIELD].is_array() { return &m[crate::smime::SHOWN_FIELD]; }
+    &m["attachments"]
 }
 
 /// Whether message `m` carries a winmail.dat the reader would expand (a prefetch leaves it to

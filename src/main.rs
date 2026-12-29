@@ -100,6 +100,7 @@ mod dead_entries_tests;
 #[cfg(test)]
 mod packaging_tests;
 mod sieve;
+mod smime;
 mod templates;
 mod tplflow;
 mod spam;

@@ -192,6 +192,7 @@ fn fetch_in(c: &jmap::Client, id: &str, shared: Option<&String>, want_thread: bo
                 if prefetch && crate::tnef::has_tnef(&m) { refuse(key, gen); return Err("winmail.dat".into()); }
                 inline_cid_images(c, &mut m);
                 crate::tnef::expand_message(c, &mut m);
+                crate::smime::expand_message(c, &mut m);
                 // the body is prepared (joined once, sanitised) here, off the UI thread, and cached
                 // with it, so reopening the message skips the sanitisation
                 let prepared = std::sync::Arc::new(crate::prepare_message_body(&m));
