@@ -1332,15 +1332,14 @@ impl Shell {
         cx.request_redraw_all();
     }
 
-    /// Password & sign-in > S/MIME key > Import: read the two chosen files from the form and
-    /// import them into the system keystore. The file bytes are never logged or kept after; the
-    /// Result is the status line. (The stored key is an unencrypted PKCS#8/PKCS#1 key: a
-    /// passphrase-protected key is rejected by `import_pem`, matching src/smime.rs.)
+    /// Password & sign-in > S/MIME key > Import: read the two chosen files (and the optional
+    /// passphrase for an encrypted PKCS#8 key) from the form and import them into the system
+    /// keystore. The file bytes are never logged or kept after; the Result is the status line.
     pub(super) fn settings_smime_import(&mut self, cx: &mut Cx<'_, Msg>) {
         let cache = self.settings_cache();
-        let (cert_path, key_path) = {
+        let (cert_path, key_path, pass) = {
             let k = cache.lock().unwrap_or_else(|e| e.into_inner());
-            (k.sec.smime_cert.trim().to_owned(), k.sec.smime_key.trim().to_owned())
+            (k.sec.smime_cert.trim().to_owned(), k.sec.smime_key.trim().to_owned(), k.sec.smime_pass.clone())
         };
         if cert_path.is_empty() || key_path.is_empty() {
             self.status = Status::error("Choose the certificate file and the private key file.");
@@ -1350,14 +1349,15 @@ impl Shell {
         let imported = (|| -> Result<crate::smime::CertInfo, String> {
             let cert = std::fs::read(&cert_path).map_err(|e| format!("Could not read the certificate file: {e}"))?;
             let key = std::fs::read(&key_path).map_err(|e| format!("Could not read the private key file: {e}"))?;
-            crate::smime::import_pem(&cert, &key)
+            let pass = if pass.is_empty() { None } else { Some(pass.as_str()) };
+            crate::smime::import_pem(&cert, &key, pass)
         })();
         match imported {
             Ok(info) => {
                 // the form closes and its fields are cleared
                 let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
                 k.sec.smime_form = false;
-                k.sec.smime_cert.clear(); k.sec.smime_key.clear();
+                k.sec.smime_cert.clear(); k.sec.smime_key.clear(); k.sec.smime_pass.clear();
                 self.status = Status::success(format!("S/MIME key imported: {} (expires {}).", info.subject, info.not_after));
             }
             Err(e) => self.status = Status::error(e),

@@ -469,12 +469,13 @@ pub struct State {
     pub pk_desc: String, pub pk_key: String,
     pub enc_pick: Option<String>,
     pub enc_append: bool, pub enc_spam: bool,
-    /// S/MIME key import form (Settings > Password & sign-in): the two files' paths, kept in
-    /// memory only until the import runs or the form closes. The stored key is an unencrypted
-    /// PKCS#8/PKCS#1 key (src/smime.rs takes no passphrase), so no passphrase is kept here.
+    /// S/MIME key import form (Settings > Password & sign-in): the two files' paths and the
+    /// optional passphrase, kept in memory only until the import runs or the form closes
+    /// (stored in the keystore as plain PEM, see src/smime.rs).
     pub smime_form: bool,
     pub smime_cert: String,
     pub smime_key: String,
+    pub smime_pass: String,
 }
 
 impl State {
@@ -528,7 +529,7 @@ impl State {
         self.confirm.clear();
         // the S/MIME import form's chosen file paths are dropped with the page's other input
         self.smime_form = false;
-        self.smime_cert.clear(); self.smime_key.clear();
+        self.smime_cert.clear(); self.smime_key.clear(); self.smime_pass.clear();
         self.enc_pick = None;
         self.client_secret = Default::default();
         self.client_remove_secret = false;
@@ -757,13 +758,14 @@ fn smime_rows(st: &State, out: &mut Vec<SettingRow>) {
 }
 
 /// The import form: the two files are picked with the system dialog (the window handles those
-/// buttons), and Import reads them and stores the pair. There is no passphrase field: the stored
-/// key is an unencrypted PKCS#8/PKCS#1 key (a passphrase-protected one is rejected by import_pem).
+/// buttons), the passphrase is typed here (only needed for an encrypted PKCS#8 key), and Import
+/// reads them and stores the pair.
 fn smime_form_rows(st: &State, out: &mut Vec<SettingRow>) {
     let cert = if st.smime_cert.is_empty() { "Choose certificate file\u{2026}" } else { st.smime_cert.as_str() };
     let key = if st.smime_key.is_empty() { "Choose private key file\u{2026}" } else { st.smime_key.as_str() };
     out.push(row("button", "server.sec.smime.cert", "Certificate file", "Your S/MIME certificate (PEM or DER).", cert, false));
-    out.push(row("button", "server.sec.smime.key", "Private key file", "The private key for this certificate (PKCS#8 or PKCS#1 PEM, unencrypted).", key, false));
+    out.push(row("button", "server.sec.smime.key", "Private key file", "The private key for this certificate (PKCS#8 or PKCS#1 PEM).", key, false));
+    out.push(row("password", "server.sec.smime.pass", "Key passphrase", "Only for a passphrase-protected key; leave empty otherwise.", &st.smime_pass, false));
     out.push(row("button", "server.sec.smime.import", "", "Import the certificate and private key into this computer's keychain.", "Import", false));
     out.push(row("button", "server.sec.smime.cancel", "", "", "Cancel", false));
 }
@@ -801,6 +803,7 @@ pub fn edit(st: &mut State, field: &str, value: &Value) {
         "key.ips" => st.key_ips = text(),
         "pk.desc" => st.pk_desc = text(),
         "pk.key" => st.pk_key = text(),
+        "smime.pass" => st.smime_pass = text(),
         "enc.append" => st.enc_append = value.as_bool().unwrap_or(false),
         "enc.spam" => st.enc_spam = value.as_bool().unwrap_or(false),
         // read-only text (the secret and link being shown): ignore edits
@@ -1012,7 +1015,7 @@ pub fn disclosure(st: &mut State, action: &str) -> bool {
         "smime.new" => st.smime_form = true,
         "smime.cancel" => {
             st.smime_form = false;
-            st.smime_cert.clear(); st.smime_key.clear();
+            st.smime_cert.clear(); st.smime_key.clear(); st.smime_pass.clear();
         }
         "app.new" | "app.more" | "app.cancel" | "key.new" | "key.more" | "key.cancel" => {
             let (name, verb) = action.split_once('.').unwrap();
@@ -2179,6 +2182,7 @@ mod tests {
         crate::smime::import_pem(
             include_bytes!("../tests/fixtures/smime/cert.pem"),
             include_bytes!("../tests/fixtures/smime/key.pem"),
+            None,
         ).unwrap();
         assert!(crate::smime::stored());
         let r = rows(&st).unwrap();

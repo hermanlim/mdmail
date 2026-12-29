@@ -89,6 +89,9 @@ cipher = "0.4"
 sha1 = "0.10"
 # mdmail already depends on sha2 0.11; RSA-OAEP unwrap needs the digest 0.10 line.
 sha2-0-10 = { package = "sha2", version = "0.10" }
+# Passphrase-encrypted PKCS#8 PEM import (BEGIN ENCRYPTED PRIVATE KEY): the form an S/MIME
+# key is exported in most often. No PKCS#12: the pkcs12 crate is ASN.1 types only.
+pkcs8 = { version = "0.10", features = ["encryption", "pem", "3des"] }
 # loads a library at run time: the AppImage engine (Linux) and the Servo engine (servo-reader)
 libloading = { version = "=0.8.9", optional = true }
 

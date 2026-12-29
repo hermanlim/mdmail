@@ -18,7 +18,7 @@ use cms::enveloped_data::{EnvelopedData, KeyTransRecipientInfo, RecipientIdentif
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode, EncodePem as _};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
-use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
+use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncryptedPrivateKeyInfo, LineEnding};
 use rsa::traits::PublicKeyParts;
 use rsa::{Oaep, Pkcs1v15Encrypt, RsaPrivateKey};
 use serde_json::{json, Value};
@@ -330,14 +330,36 @@ pub fn load() -> Option<Key> {
     resolve()
 }
 
-/// A stored pair is always plain PEM (the keystore is the protection). The key must be
-/// an unencrypted PKCS#8 or PKCS#1 PEM/DER — a passphrase-protected key is not
-/// accepted (the import UI takes unencrypted keys only).
+/// A stored pair is always plain PEM (the keystore is the protection).
 fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
     let cert = certificate(cert_bytes)?;
-    let key = private_key(key_bytes)?;
+    let key = unlock_key(key_bytes, None)?;
     check_pair(&cert, &key)?;
     Ok(Key { cert, key })
+}
+
+/// Parse the private key (PKCS#8 or PKCS#1, PEM or DER). A passphrase-encrypted
+/// PKCS#8 key (`BEGIN ENCRYPTED PRIVATE KEY`) needs `passphrase`. Errors name the
+/// problem, never the key material.
+fn unlock_key(key_bytes: &[u8], passphrase: Option<&str>) -> Result<RsaPrivateKey, String> {
+    let text = String::from_utf8_lossy(key_bytes);
+    if !text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        return private_key(key_bytes);
+    }
+    let Some(pass) = passphrase.filter(|p| !p.is_empty()) else {
+        return Err("this key is passphrase-protected: enter its passphrase".into());
+    };
+    let b64: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("encrypted key base64: {e}"))?;
+    let enc = EncryptedPrivateKeyInfo::from_der(&der).map_err(|e| format!("encrypted key DER: {e}"))?;
+    let doc = enc.decrypt(pass.as_bytes()).map_err(|_| "wrong passphrase for this key".to_string())?;
+    RsaPrivateKey::from_pkcs8_der(doc.as_bytes()).map_err(|e| format!("private key DER: {e}"))
 }
 
 /// The key must belong to the certificate; importing a mismatched pair would only
@@ -429,12 +451,13 @@ fn store_pair(pair: &Key) -> Result<CertInfo, String> {
     cert_info(&pair.cert)
 }
 
-/// Import a certificate (PEM or DER) and its unencrypted RSA private key (PKCS#8 or
-/// PKCS#1 PEM, or DER). The pair is checked against each other, stored in the keystore
-/// and used from the next message on. Key material is never logged.
-pub fn import_pem(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<CertInfo, String> {
+/// Import a certificate (PEM or DER) and its RSA private key (PKCS#8 or PKCS#1 PEM,
+/// or DER; `passphrase` unlocks a `BEGIN ENCRYPTED PRIVATE KEY`). The pair is checked
+/// against each other, stored in the keystore and used from the next message on. Key
+/// material is never logged.
+pub fn import_pem(cert_bytes: &[u8], key_bytes: &[u8], passphrase: Option<&str>) -> Result<CertInfo, String> {
     let cert = certificate(cert_bytes)?;
-    let key = private_key(key_bytes)?;
+    let key = unlock_key(key_bytes, passphrase)?;
     check_pair(&cert, &key)?;
     store_pair(&Key { cert, key })
 }
@@ -912,6 +935,7 @@ AAECAwQ=\r\n\
         let i = import_pem(
             include_bytes!("../tests/fixtures/smime/cert.pem"),
             include_bytes!("../tests/fixtures/smime/key.pem"),
+            None,
         )
         .unwrap();
         assert_eq!(i.subject, "mdmail smime test");
@@ -934,21 +958,27 @@ AAECAwQ=\r\n\
         let err = import_pem(
             include_bytes!("../tests/fixtures/smime/cert.pem"),
             include_bytes!("../tests/fixtures/smime/other_key.pem"),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("does not match"), "{err}");
     }
 
     #[test]
-    fn import_rejects_a_passphrase_protected_key() {
+    fn import_unlocks_a_passphrase_protected_key() {
         let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // unencrypted keys only: an encrypted PKCS#8 key fails to parse, not silently
-        let err = import_pem(
-            include_bytes!("../tests/fixtures/smime/cert.pem"),
-            b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nZm9v\n-----END ENCRYPTED PRIVATE KEY-----\n",
-        )
-        .unwrap_err();
-        assert!(!err.is_empty());
+        let cert = include_bytes!("../tests/fixtures/smime/cert.pem");
+        let key = include_bytes!("../tests/fixtures/smime/key_enc.pem");
+        let err = import_pem(cert, key, None).unwrap_err();
+        assert!(err.contains("passphrase-protected"), "{err}");
+        let err = import_pem(cert, key, Some("not the passphrase")).unwrap_err();
+        assert!(err.contains("wrong passphrase"), "{err}");
+        if env_override() {
+            return;
+        }
+        let i = import_pem(cert, key, Some("smime-fixture")).unwrap();
+        assert_eq!(i.subject, "mdmail smime test");
+        clear_key();
     }
 
     #[test]
@@ -959,7 +989,7 @@ AAECAwQ=\r\n\
         }
         let cert = certificate(include_bytes!("../tests/fixtures/smime/cert.pem")).unwrap();
         let der = cert.to_der().unwrap();
-        let i = import_pem(&der, include_bytes!("../tests/fixtures/smime/key_pkcs1.pem")).unwrap();
+        let i = import_pem(&der, include_bytes!("../tests/fixtures/smime/key_pkcs1.pem"), None).unwrap();
         assert_eq!(i.subject, "mdmail smime test");
         clear_key();
     }
@@ -975,6 +1005,7 @@ AAECAwQ=\r\n\
         import_pem(
             include_bytes!("../tests/fixtures/smime/cert.pem"),
             include_bytes!("../tests/fixtures/smime/key.pem"),
+            None,
         )
         .unwrap();
         let encrypted = include_bytes!("../tests/fixtures/smime/a_256_iss.p7m").to_vec();
