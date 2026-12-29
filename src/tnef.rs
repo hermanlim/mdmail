@@ -281,10 +281,17 @@ pub fn fetch(c: &Client, a: &Value) -> Result<Vec<u8>, String> {
 /// Fetches listed attachments, downloading and decoding each winmail.dat once however many of
 /// its files are asked for (Download all of a 200-file winmail.dat: one download, one parse).
 #[derive(Default)]
-pub struct Batch { parents: std::collections::HashMap<String, Result<Vec<Attachment>, String>> }
+pub struct Batch {
+    parents: std::collections::HashMap<String, Result<Vec<Attachment>, String>>,
+    smime: crate::smime::Batch,
+}
 
 impl Batch {
     pub fn fetch(&mut self, c: &Client, a: &Value) -> Result<Vec<u8>, String> {
+        // a file inside a decrypted S/MIME message is decrypted from its parent again
+        if a.get("smime").is_some() {
+            return self.smime.fetch(c, a);
+        }
         self.fetch_with(a, |blob| download(c, blob), |a| {
             let name = a["name"].as_str().unwrap_or("attachment");
             c.download(a["blobId"].as_str().unwrap_or(""), name, a["type"].as_str().unwrap_or(""))

@@ -497,20 +497,38 @@ fn body_structure_has_p7m(part: &Value) -> bool {
         .any(body_structure_has_p7m)
 }
 
+/// One file found inside the decrypted inner MIME.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+/// A `cid:`-referenced inline part of the decrypted inner MIME.
+#[derive(Debug, Clone, PartialEq)]
+struct Inline {
+    cid: String,
+    mime: String,
+    data: Vec<u8>,
+}
+
 /// The inner MIME of a decrypted message, in the shapes the reader already renders.
 struct Decoded {
     text: Option<String>,
     html: Option<String>,
-    attachments: Vec<Value>,
+    attachments: Vec<Attachment>,
+    inline: Vec<Inline>,
 }
 
 /// Re-parse the decrypted inner MIME with `mail-parser`, picking out the text and
-/// HTML bodies and the (display-only) attachments. Mirrors the assistant's
-/// `message_preview` part walk so the same crate version is used the same way.
+/// HTML bodies, the (fetchable) attachments and the inline parts the HTML refers to
+/// by `cid:`. Mirrors the assistant's `message_preview` part walk so the same crate
+/// version is used the same way.
 fn decode_inner(inner: &[u8]) -> Option<Decoded> {
     use mail_parser::MessageParser;
     let message = MessageParser::new().parse(inner)?;
-    let mut out = Decoded { text: None, html: None, attachments: Vec::new() };
+    let mut out = Decoded { text: None, html: None, attachments: Vec::new(), inline: Vec::new() };
     collect_part(message.root_part(), &mut out);
     Some(out)
 }
@@ -543,25 +561,64 @@ fn collect_part(part: mail_parser::MessagePart<'_>, out: &mut Decoded) {
             }
         }
     } else {
-        let name = part.attachment_name().unwrap_or("attachment").to_string();
-        out.attachments
-            .push(json!({"name": name, "type": mime, "size": part.decoded_len(), "disposition": "attachment"}));
+        let data = part.decoded().into_owned();
+        let cid = part.content_id().map(str::to_string);
+        // a cid-referenced inline image is resolved into the HTML body, not listed
+        // as a download (a named image attachment is kept as an attachment)
+        if let Some(cid) = cid.filter(|_| mime.starts_with("image/") && part.attachment_name().is_none()) {
+            out.inline.push(Inline { cid, mime, data });
+        } else {
+            let name = part.attachment_name().unwrap_or("attachment").to_string();
+            out.attachments.push(Attachment { name, mime, data });
+        }
     }
+}
+
+/// Replace `cid:` references in the decrypted HTML body with data: URIs of the
+/// decrypted inner parts. Mirrors `inline_cid_images` for normal messages, but the
+/// parts have no JMAP blob ids: they are resolved from the inner MIME itself.
+fn resolve_inline_cids(html: &str, inline: &[Inline]) -> String {
+    use base64::Engine as _;
+    let _mode = crate::compose::RichEditorScope::for_mode(crate::compose::configured_editor_mode());
+    let refs = crate::rte::html::cid_references(html);
+    if refs.is_empty() {
+        return html.to_string();
+    }
+    let mut out = html.to_string();
+    for img in inline {
+        let cid = crate::rte::html::content_id(&img.cid);
+        if !refs.iter().any(|r| r == cid) {
+            continue;
+        }
+        let mime = if img.mime.eq_ignore_ascii_case("application/octet-stream") {
+            match crate::compose::raster_mime(&img.data) {
+                Some(m) => m,
+                None => continue,
+            }
+        } else {
+            img.mime.as_str()
+        };
+        let uri = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&img.data));
+        out = crate::rte::html::replace_cid(&out, cid, &uri);
+    }
+    out
 }
 
 /// Rebuild the reader's body shapes (`textBody`/`htmlBody`/`bodyValues`) and the
 /// display attachment list from the decrypted inner MIME. `bodyValues` values carry
 /// the same `isTruncated`/`isEncodingProblem` keys the server returns.
 fn apply(message: &mut Value, blob: &str, decoded: Decoded) {
+    let Decoded { text, html, attachments, inline } = decoded;
     let mut values = serde_json::Map::new();
-    if let Some(text) = decoded.text {
+    if let Some(text) = text {
         message["textBody"] = json!([{"partId": "smime-text", "type": "text/plain"}]);
         values.insert(
             "smime-text".into(),
             json!({"value": text, "isTruncated": false, "isEncodingProblem": false}),
         );
     }
-    if let Some(html) = decoded.html {
+    if let Some(html) = html {
+        let html = resolve_inline_cids(&html, &inline);
         message["htmlBody"] = json!([{"partId": "smime-html", "type": "text/html"}]);
         values.insert(
             "smime-html".into(),
@@ -571,14 +628,14 @@ fn apply(message: &mut Value, blob: &str, decoded: Decoded) {
     if !values.is_empty() {
         message["bodyValues"] = Value::Object(values);
     }
-    if !decoded.attachments.is_empty() {
-        let list: Vec<Value> = decoded
-            .attachments
+    if !attachments.is_empty() {
+        let list: Vec<Value> = attachments
             .into_iter()
             .enumerate()
-            .map(|(i, mut a)| {
-                a["smime"] = json!({"parent": blob, "index": i});
-                a
+            .map(|(i, a)| {
+                let mut v = json!({"name": a.name, "type": a.mime, "size": a.data.len(), "disposition": "attachment"});
+                v["smime"] = json!({"parent": blob, "index": i});
+                v
             })
             .collect();
         message[SHOWN_FIELD] = Value::Array(list);
@@ -602,6 +659,63 @@ pub fn expand_message(c: &Client, message: &mut Value) {
     let Some(inner) = decrypt_stored(&bytes) else { return };
     let Some(decoded) = decode_inner(&inner) else { return };
     apply(message, &blob, decoded);
+}
+
+// ---- attachment fetch -------------------------------------------------------
+
+/// The bytes of a listed attachment: a file inside a decrypted S/MIME message is
+/// decrypted from its parent again (the parent is capped); anything else is a plain
+/// download. Mirrors `tnef::fetch`.
+pub fn fetch(c: &Client, a: &Value) -> Result<Vec<u8>, String> {
+    Batch::default().fetch(c, a)
+}
+
+/// Fetches listed attachments, downloading and decrypting each encrypted message once
+/// however many of its files are asked for (mirrors `tnef::Batch`: one download, one
+/// decrypt, one parse per message).
+#[derive(Default)]
+pub struct Batch {
+    parents: std::collections::HashMap<String, Result<Vec<Attachment>, String>>,
+}
+
+impl Batch {
+    pub fn fetch(&mut self, c: &Client, a: &Value) -> Result<Vec<u8>, String> {
+        self.fetch_with(a, |blob| download(c, blob), |a| {
+            let name = a["name"].as_str().unwrap_or("attachment");
+            c.download(a["blobId"].as_str().unwrap_or(""), name, a["type"].as_str().unwrap_or(""))
+        })
+    }
+
+    fn fetch_with(
+        &mut self,
+        a: &Value,
+        parent: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+        plain: impl FnOnce(&Value) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
+        let Some(s) = a.get("smime") else { return plain(a) };
+        let blob = s["parent"].as_str().unwrap_or("").to_string();
+        let files = self.parents.entry(blob.clone()).or_insert_with(|| {
+            parent(&blob).and_then(|raw| {
+                let inner = decrypt_stored(&raw)
+                    .ok_or_else(|| "The message could not be decrypted.".to_string())?;
+                decode_inner(&inner)
+                    .map(|d| d.attachments)
+                    .ok_or_else(|| "The decrypted message could not be read.".to_string())
+            })
+        });
+        let idx = s["index"].as_u64().unwrap_or(u64::MAX) as usize;
+        match files {
+            Ok(files) => files
+                .get(idx)
+                .map(|f| f.data.clone())
+                .ok_or_else(|| "The attachment is no longer in the message.".into()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+}
+
+fn download(c: &Client, blob: &str) -> Result<Vec<u8>, String> {
+    c.download_capped(&c.account, blob, "application/pkcs7-mime", MAX_P7M_BYTES)
 }
 
 #[cfg(test)]
@@ -708,8 +822,43 @@ mod tests {
         let d = decode_inner(include_bytes!("../tests/fixtures/smime/attach.eml")).unwrap();
         assert_eq!(d.text.as_deref().unwrap().trim(), "See attached.");
         assert_eq!(d.attachments.len(), 1);
-        assert_eq!(d.attachments[0]["name"], "blob.bin");
-        assert_eq!(d.attachments[0]["type"], "application/octet-stream");
+        assert_eq!(d.attachments[0].name, "blob.bin");
+        assert_eq!(d.attachments[0].mime, "application/octet-stream");
+        assert_eq!(d.attachments[0].data, b"attachment-bytes-0123456789abcdef");
+    }
+
+    #[test]
+    fn decode_inner_resolves_inline_cid_images() {
+        let eml = b"From: alice@example.test\r\n\
+To: bob@example.test\r\n\
+Subject: inline image\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"REL_1\"\r\n\
+\r\n\
+--REL_1\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<html><body><img src=\"cid:logo@example.test\"></body></html>\r\n\
+\r\n\
+--REL_1\r\n\
+Content-Type: image/png\r\n\
+Content-Transfer-Encoding: base64\r\n\
+Content-ID: <logo@example.test>\r\n\
+Content-Disposition: inline\r\n\
+\r\n\
+AAECAwQ=\r\n\
+--REL_1--\r\n";
+        let d = decode_inner(eml).unwrap();
+        assert!(d.text.is_none());
+        assert!(d.html.as_deref().unwrap().contains("cid:logo@example.test"));
+        assert!(d.attachments.is_empty(), "an inline image is not an attachment");
+        assert_eq!(d.inline.len(), 1);
+        assert_eq!(d.inline[0].cid, "logo@example.test");
+        assert_eq!(d.inline[0].mime, "image/png");
+        assert_eq!(d.inline[0].data, [0, 1, 2, 3, 4]);
+        let resolved = resolve_inline_cids(d.html.as_deref().unwrap(), &d.inline);
+        assert!(resolved.contains("data:image/png;base64,AAECAwQ="), "{resolved}");
+        assert!(!resolved.contains("cid:logo@example.test"));
     }
 
     #[test]
@@ -812,6 +961,49 @@ mod tests {
         let der = cert.to_der().unwrap();
         let i = import_pem(&der, include_bytes!("../tests/fixtures/smime/key_pkcs1.pem")).unwrap();
         assert_eq!(i.subject, "mdmail smime test");
+        clear_key();
+    }
+
+    /// Download all of a decrypted message's files decrypts and parses it once.
+    #[test]
+    fn a_batch_decrypts_each_message_once() {
+        let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if env_override() {
+            return;
+        }
+        clear_key();
+        import_pem(
+            include_bytes!("../tests/fixtures/smime/cert.pem"),
+            include_bytes!("../tests/fixtures/smime/key.pem"),
+        )
+        .unwrap();
+        let encrypted = include_bytes!("../tests/fixtures/smime/a_256_iss.p7m").to_vec();
+        let mut batch = Batch::default();
+        let downloads = std::cell::Cell::new(0);
+        let parent = |_: &str| {
+            downloads.set(downloads.get() + 1);
+            Ok(encrypted.clone())
+        };
+        let file = |i: usize| json!({"name": "blob.bin", "smime": {"parent": "P", "index": i}});
+        assert_eq!(
+            batch.fetch_with(&file(0), parent, |_| panic!("not a plain file")).unwrap(),
+            b"attachment-bytes-0123456789abcdef".to_vec()
+        );
+        assert_eq!(downloads.get(), 1);
+        // a failed parent is not asked for again in the same batch either
+        let mut failing = Batch::default();
+        let tries = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            assert!(failing
+                .fetch_with(&file(0), |_| { tries.set(tries.get() + 1); Err("offline".into()) }, |_| panic!())
+                .is_err());
+        }
+        assert_eq!(tries.get(), 1);
+        // anything else is a plain download
+        assert_eq!(
+            batch.fetch_with(&json!({"blobId": "b"}), |_| panic!("no parent"), |_| Ok(b"x".to_vec())).unwrap(),
+            b"x".to_vec()
+        );
         clear_key();
     }
 }
