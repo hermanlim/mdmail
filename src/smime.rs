@@ -369,6 +369,53 @@ fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
     Ok(Key { cert, key })
 }
 
+
+/// The subject's e-mail address attribute (1.2.840.113549.1.9.1), else a CN that looks like one.
+fn email_of(cert: &Certificate) -> Option<String> {
+    const OID_CN: &str = "2.5.4.3";
+    const OID_EMAIL: &str = "1.2.840.113549.1.9.1";
+    let mut cn = None;
+    for rdn in &cert.tbs_certificate.subject.0 {
+        for atv in rdn.0.iter() {
+            if atv.oid == oid(OID_EMAIL) {
+                if let Some(e) = attr_text(atv) {
+                    return Some(e);
+                }
+            } else if atv.oid == oid(OID_CN) && cn.is_none() {
+                cn = attr_text(atv);
+            }
+        }
+    }
+    cn.filter(|c| c.contains('@'))
+}
+
+/// Whether a Keychain certificate is an S/MIME (mail) identity rather than a code-signing one:
+/// Extended Key Usage (2.5.29.37) listing emailProtection (1.3.6.1.5.5.7.3.4) says yes; an
+/// EKU without it (Code Signing, the mdmail Dev / QuakeTerm Dev identities) says no; no EKU
+/// at all is accepted when the subject carries an e-mail address.
+fn is_smime_cert(cert: &Certificate) -> bool {
+    const OID_EKU: &str = "2.5.29.37";
+    // DER TLVs of emailProtection and codeSigning
+    const EMAIL_PROTECTION: &[u8] = &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x04];
+    const CODE_SIGNING: &[u8] = &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03];
+    let mut saw_eku = false;
+    for ext in cert.tbs_certificate.extensions.iter().flatten() {
+        if ext.extn_id == oid(OID_EKU) {
+            saw_eku = true;
+            let v = ext.extn_value.as_bytes();
+            let has = |pat: &[u8]| v.windows(pat.len()).any(|w| w == pat);
+            if has(EMAIL_PROTECTION) {
+                return true;
+            }
+            if has(CODE_SIGNING) {
+                return false;
+            }
+            return false;
+        }
+    }
+    !saw_eku && email_of(cert).is_some()
+}
+
 /// macOS: the S/MIME identity already in the login Keychain (the one Apple Mail uses).
 /// With no key imported in mdmail's own keystore, mdmail reads that identity through
 /// the Security framework: the certificate from SecIdentityCopyCertificate and the
@@ -395,6 +442,12 @@ fn read_keychain_identity() -> Option<Key> {
         let SearchResult::Ref(Reference::Identity(identity)) = result else { continue };
         let Ok(cert_ref) = identity.certificate() else { continue };
         let Ok(cert) = certificate(&cert_ref.to_der()) else { continue };
+        // the code-signing identities (mdmail Dev, QuakeTerm Dev) are Keychain identities
+        // too: only read the private key of an actual S/MIME certificate (that read is
+        // what asks the user for permission).
+        if !is_smime_cert(&cert) {
+            continue;
+        }
         let Ok(sec_key) = identity.private_key() else { continue };
         let Some(ext) = sec_key.external_representation() else { continue };
         let bytes = ext.bytes();
