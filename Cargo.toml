@@ -1,0 +1,201 @@
+[package]
+name = "mdmail"
+version = "0.2.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[dependencies]
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# the assistant's streaming requests (src/assistant): async reqwest on a small runtime, so Stop and
+# the idle limit can end a read. The feed reader keeps a driver running to close cancelled sockets.
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time", "net"] }
+# the server's own reason phrase of an HTTP/1 error answer (src/assistant/http.rs); already in the
+# tree through reqwest with this feature
+hyper = { version = "1", default-features = false, features = ["http1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = "0.4"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+jiff-tzdb = "1"
+base64 = "0.22"
+sha2 = "0.11"
+crc32fast = "1"
+getrandom = "0.4"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+ring = "0.17"
+zeroize = "1"
+percent-encoding = "2.3"
+png = "0.18"
+# the two-step sign-in setup QR code (src/security.rs, Settings): modules only, no image output
+qrcode = { version = "0.14", default-features = false }
+iana-time-zone = "0.1"
+# app, tray and badge icons drawn from ui/mdmail.svg
+resvg = { version = "0.48", default-features = false }
+parley = "=0.12.0"
+idna = "1.1"
+psl = "2.1.283"
+# the BIMI verified badge (src/bimi.rs): the mark certificate chain, against pinned roots; the
+# same versions reqwest's rustls already builds
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+arboard = "3.7"
+# HTML and CSS parsing for pasted clipboard HTML (src/rte/paste.rs); already in the lockfile
+# through wry, at the same versions so no second copy is built
+html5ever = "0.40.1"
+cssparser = "0.38.0"
+# NFD for the "Strip diacritics" download setting (src/dlnames.rs) and the Files search;
+# already in the tree through idna
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_casemap = { version = "2", default-features = false, features = ["compiled_data"] }
+# Unicode marks and default-ignorables in the code preview, also built through idna.
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# Confusables are used only for the summary. Grapheme boundaries keep marked text readable.
+unicode-security = "0.1"
+unicode-segmentation = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+# The window, its widgets and painter (U4, docs/UI-TOOLKIT-EVAL.md): the owner's toolkit, pinned
+# by commit. This pin includes the reader's in-step composition layer resizing and moves the
+# resize band away from the right and bottom scrollbars (toolkit pull request 393).
+# mdshared-app at the same commit for the backdrop type the host takes.
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6", features = ["host", "host-shadow", "client-margin", "a11y"] }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+# the picture type the toolkit's tray takes (mdshared-ui does not re-export it); same commit
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+# an .md file's preview rendered by the toolkit's own Markdown renderer (mdview's page:
+# mdshared-md-core parses, mdshared-md-render lays out and draws); same commit. The separate
+# `mdview-engine` binary that draws SVG, TeX and Mermaid is not shipped here: without it those
+# show as placeholders (the renderer's README), so the engine is not a dependency.
+mdshared-md-core = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+mdshared-md-render = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6" }
+# The window's own type for a size asked for and a move seen (src/ui/window.rs): the version and
+# features the toolkit already builds, so nothing new is compiled.
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+mail-parser = { version = "1.0.4", features = ["full_encoding"] }
+chardetng = "1"
+mime_guess = "2"
+# loads a library at run time: the AppImage engine (Linux) and the Servo engine (servo-reader)
+libloading = { version = "=0.8.9", optional = true }
+
+# Platform layer (src/platform): Windows uses Credential Manager, the registry
+# theme, ISpellChecker and WinRT toasts; Linux uses Secret Service,
+# the XDG portal colour scheme, hunspell and freedesktop notifications.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Globalization", "Win32_System_Com", "Win32_NetworkManagement_Dns", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_System_Console",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com_StructuredStorage", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Foundation", "Data_Xml_Dom", "UI_Notifications"] }
+keyring = { version = "3", features = ["windows-native"] }
+# the same crate and features the keyring crate already builds: secrets.rs writes its own
+# credentials with CRED_PERSIST_LOCAL_MACHINE (keyring can only write ENTERPRISE)
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+# The reader's HTML view (U5, src/ui/webview.rs): a WebView2 child in the reader pane's slot, the
+# version and features the toolkit's webview_child example runs (its default features are
+# Linux's WebKitGTK). webview2-com at the version wry brings in, for the controller's
+# AcceleratorKeyPressed (shortcuts while the page has the keyboard) and CapturePreview (the
+# page's picture under a popup or in a screenshot of a covered window).
+wry = { version = "=0.57.2", default-features = false }
+webview2-com = "=0.39.1"
+# The message pages as composition layers (src/ui/webview/win_layer.rs): the toolkit's feature
+# `layers` (Windows only: macOS and Linux keep the build they had), at the commit above.
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "1641f1e35dbfbe541d337f03bdef5a869335a8a6", features = ["layers"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "=0.18.2", optional = true }
+webkit2gtk = { version = "=2.0.2", optional = true }
+wry = { version = "=0.57.2", default-features = false, features = ["os-webview", "x11"], optional = true }
+# winit's X11 error hook (src/ui/linux_host.rs): the feature the toolkit already builds winit with
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+# Match Secret Service items by attributes without opening a secret session.
+zbus = "6"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+objc2 = "0.6.5"
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["WKWebViewConfiguration", "WKWebpagePreferences", "WKWebsiteDataStore"] }
+security-framework = "3"
+wry = { version = "=0.57.2", default-features = false }
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# Open dropped paths without following a link swapped in after the metadata check.
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[features]
+default = ["linux-web"]
+linux-web = ["mdshared-ui/host-gtk", "dep:gtk", "dep:webkit2gtk", "dep:wry"]
+linux-appimage-loader = ["dep:libloading"]
+linux-appimage-engine = ["linux-web"]
+# the automation channel's writing test commands (rx-import / rx-find / rx-destroy); test builds only
+automation-writes = []
+# Servo as an opt-in engine for the message pages (Settings, Reader; docs/SERVO-READER-PLAN.md).
+# Servo itself is the engine library in `engines/servo` (its own workspace and lockfile), loaded
+# at run time when the setting is on. Not in the default build.
+servo-reader = ["dep:libloading", "mdshared-ui/layers", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D11", "windows/Win32_Graphics_Dxgi", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_DirectComposition"]
+
+# The optional AppImage engine runs inside the normal mdmail executable.
+[[example]]
+name = "mdmail_web_engine"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+required-features = ["linux-appimage-engine"]
+
+# .deb (cargo deb, .github/workflows/release.yml). The install-kind marker tells the updater
+# that apt owns these files, so it only says a new version exists.
+[package.metadata.deb]
+name = "mdmail"
+maintainer = "mdmail"
+copyright = "mdmail contributors"
+extended-description = "Native mail, calendar and contacts client for Stalwart (JMAP)."
+section = "mail"
+priority = "optional"
+depends = "$auto, libwebkit2gtk-4.1-0, libgtk-3-0"
+recommends = "hunspell"
+assets = [
+    ["target/release/mdmail", "usr/lib/mdmail/mdmail", "755"],
+    ["packaging/linux/install-kind", "usr/lib/mdmail/install-kind", "644"],
+    ["packaging/linux/mdmail.desktop", "usr/share/applications/mdmail.desktop", "644"],
+    ["packaging/icons/mdmail-256.png", "usr/share/icons/hicolor/256x256/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-128.png", "usr/share/icons/hicolor/128x128/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-64.png", "usr/share/icons/hicolor/64x64/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-48.png", "usr/share/icons/hicolor/48x48/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-32.png", "usr/share/icons/hicolor/32x32/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail.svg", "usr/share/icons/hicolor/scalable/apps/mdmail.svg", "644"],
+]
+maintainer-scripts = "packaging/linux/debian"
+
+# Release .deb with the opt-in Servo engine library (`cargo deb --no-build --variant servo`).
+# Kept as a variant so default `cargo deb` builds without `engines/servo` remain unchanged.
+[package.metadata.deb.variants.servo]
+assets = [
+    ["target/release/mdmail", "usr/lib/mdmail/mdmail", "755"],
+    ["engines/servo/target/release/libmdmail_servo.so", "usr/lib/mdmail/libmdmail_servo.so", "644"],
+    ["packaging/linux/install-kind", "usr/lib/mdmail/install-kind", "644"],
+    ["packaging/linux/mdmail.desktop", "usr/share/applications/mdmail.desktop", "644"],
+    ["packaging/icons/mdmail-256.png", "usr/share/icons/hicolor/256x256/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-128.png", "usr/share/icons/hicolor/128x128/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-64.png", "usr/share/icons/hicolor/64x64/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-48.png", "usr/share/icons/hicolor/48x48/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail-32.png", "usr/share/icons/hicolor/32x32/apps/mdmail.png", "644"],
+    ["packaging/icons/mdmail.svg", "usr/share/icons/hicolor/scalable/apps/mdmail.svg", "644"],
+]
+
+[package.metadata.wix]
+# per-user MSI from wix/main.wxs
+eula = false
+
+# The Linux window shadow drawn by the toolkit's host (mdshared-ui `host-shadow`): its rounded,
+# client-drawn route (`client-margin`) needs these winit and softbuffer forks, which add a content
+# margin and premultiplied alpha (markdown-shared-rs docs/LINUX.md). Drop the two lines below and
+# `client-margin` to build against stock crates: KDE then keeps KWin's square shadow.
+[patch.crates-io]
+winit = { git = "https://github.com/Kaan88/winit", rev = "89ace86e65387b44cec55730e5691e894b451722" }
+softbuffer = { git = "https://github.com/Kaan88/softbuffer", rev = "dd18fec9d08e2f466c42d4c2cece62aa0ee1eba9" }

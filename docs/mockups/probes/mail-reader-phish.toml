@@ -1,0 +1,11 @@
+mock = "mail-reader-banners"
+theme = "dark"
+demo = "mockups-banners"
+steps = ['open 0', 'sleep 0.6', 'reader ?? "links_off":true', 'reader ?? Its links are turned off']
+
+[[probe]]
+id = "reader.warning-page"
+kind = "color"
+at = [1260, 130]
+token = "--page"
+tol = 4

@@ -1,0 +1,16 @@
+mock = "compose-send-warnings"
+theme = "light"
+demo = "mockups"
+steps = ["composer new Ada Fernwood <ada.fernwood@example.com>", "composer set subject Venue quotes", "composer set body I have attached the quotes.", "composer send", "sleep 0.5", "composer warn ?? no file is attached"]
+
+[[probe]]
+id = "C3.dialog-w"
+pkg = "C3"
+kind = "span"
+axis = "x"
+at = [640, 325]
+scan = [302, 360]
+token = "--popup"
+ctol = 2
+expect = 500
+tol = 2

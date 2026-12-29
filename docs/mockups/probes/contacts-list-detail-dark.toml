@@ -1,0 +1,47 @@
+# Contacts list and detail in dark mode, including the lead envelope on the first email row.
+mock = "contacts-list-detail"
+theme = "dark"
+demo = "mockups"
+steps = ["contacts open", "contacts select 0", "sleep 0.4", "contacts state ?? Ada Fernwood", "hover 1262 780"]
+
+[[probe]]
+id = "C6.list-edge"
+pkg = "C6"
+kind = "edge"
+axis = "x"
+line = 400
+from = 560
+to = 640
+token = "--line"
+ctol = 3
+expect = 604
+tol = 3
+
+[[probe]]
+id = "C6.row-sel-h"
+pkg = "C6"
+kind = "span"
+axis = "y"
+at = [560, 130]
+token = "--on"
+ctol = 4
+expect = 48
+tol = 1
+
+[[probe]]
+id = "C6.page-right"
+pkg = "C6"
+kind = "color"
+at = [1262, 700]
+token = "--page"
+tol = 3
+
+
+[[probe]]
+id = "C6.email-envelope"
+pkg = "C6"
+kind = "ink-width"
+rect = [646, 251, 661, 272]
+delta = 55
+expect = 10
+tol = 2

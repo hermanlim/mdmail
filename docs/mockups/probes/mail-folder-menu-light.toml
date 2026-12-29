@@ -1,0 +1,24 @@
+# v28-mailact: a folder's right-click menu (the kit's menu look, F/mail-context-menu): the popup,
+# rows 32, Delete folder in the error ink. Projects is the user folder at y 360-390 in the mockups data.
+mock = "mail-folder-actions"
+theme = "light"
+demo = "mockups"
+steps = ["open 0", "rclick 126 375", "sleep 0.5", "drag-state"]
+
+[[probe]]
+id = "B6.menu-popup"
+pkg = "B6"
+kind = "present"
+rect = [140, 390, 330, 550]
+token = "--popup"
+ctol = 2
+min = 3000
+
+[[probe]]
+id = "B6.delete-ink"
+pkg = "B6"
+kind = "present"
+rect = [140, 695, 310, 726]
+token = "--danger"
+ctol = 40
+min = 20

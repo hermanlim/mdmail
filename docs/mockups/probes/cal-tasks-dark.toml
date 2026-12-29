@@ -1,0 +1,54 @@
+# Calendar tasks view: the head, the add row, the list and the task panel.
+mock = "cal-tasks"
+demo = "mockups"
+theme = "dark"
+steps = ["cal open", "cal view tasks", "cal select t2", "cal tp fail-note Retry this note", 'cal tp state ?? "notes_retry":true', "cal tp retry", 'cal tp state ?? "notes_retry":false', 'cal tp state ?? "notes":"Retry this note"', "sleep 1"]
+
+[[probe]]
+id = "CAL.head-bottom"
+pkg = "CAL"
+kind = "edge"
+axis = "y"
+line = 1000
+from = 30
+to = 60
+token = "--line"
+ctol = 3
+expect = 40
+tol = 1
+
+[[probe]]
+id = "CAL.add-row-bottom"
+pkg = "CAL"
+kind = "edge"
+axis = "y"
+line = 700
+from = 110
+to = 150
+expect = 128
+tol = 1
+
+[[probe]]
+id = "CAL.panel-left"
+pkg = "CAL"
+kind = "edge"
+axis = "x"
+line = 300
+from = 900
+to = 980
+token = "--line"
+ctol = 3
+expect = 940
+tol = 1
+
+# v28-cal: the view switcher stays in the Tasks view, Tasks its fifth segment, selected (the
+# review: the tick icon hid the switcher). The mock has no switcher here, so on the mock this
+# looks at the New task button's accent; the probe is the app's.
+[[probe]]
+id = "CAL.tasks-seg"
+pkg = "CAL"
+kind = "present"
+rect = [1176, 58, 1220, 78]
+token = "--accent"
+min = 100
+on_mock = { rect = [70, 52, 170, 72] }

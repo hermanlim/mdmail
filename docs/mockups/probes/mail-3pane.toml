@@ -1,0 +1,239 @@
+# Mail, three panes, reading pane right (dark), as the audit's F/mail-3pane pair.
+# Numbers from mockup-audit/fix-plan.md: A1, B1, B2, A3, A2 accept lines.
+# The mock has no account header: the step turns it off (setting sidebarAccountHead, off by
+# default since B1; "head off" is the automation command that sets it).
+mock = "mail-3pane"
+theme = "dark"
+demo = "mockups"
+# The mock shows the single-message reader. The conversation reader has its own probe.
+steps = ["head off", "settings open", "settings tab reading", "settings set disableThreading off",
+         "settings close", "open 0", "sleep 1.5", 'reader ?? "conv":null', "quote", "sleep 0.5"]
+
+[[probe]]
+id = "font.reader-sender-top"
+kind = "edge"
+axis = "y"
+band = [743, 816]
+from = 136
+to = 185
+bg = "--page"
+expect = 149
+tol = 3
+delta = 55
+
+# no 1px frame round the body: no long vertical --line run in x 738-746, started anywhere in y 520-600 (below the banners, above the attachments); the mock's quote rail (kit .quoted, 3 px --line, x 742-744) is 38 long, a frame runs the body's height
+[[probe]]
+id = "B1.compose-top"
+pkg = "B1"
+kind = "edge"
+axis = "y"
+line = 110
+from = 40
+to = 120
+token = "--accent"
+expect = 46
+tol = 2
+
+[[probe]]
+id = "B1.inbox-row-top"
+pkg = "B1"
+kind = "edge"
+axis = "y"
+line = 200
+from = 84
+to = 200
+token = "--on"
+expect = 90
+tol = 2
+
+[[probe]]
+id = "B1.storage-bar"
+pkg = "B1"
+kind = "edge"
+axis = "y"
+line = 80
+from = 700
+to = 799
+token = "--accent"
+expect = 786
+tol = 3
+
+# counts are muted (the column right of the folder names, below Inbox): glyph cores at --muted ±3, none at --text
+[[probe]]
+id = "B1.count-muted"
+pkg = "B1"
+kind = "present"
+rect = [236, 140, 272, 330]
+token = "--muted"
+ctol = 3
+min = 3
+
+[[probe]]
+id = "B1.count-not-text"
+pkg = "B1"
+kind = "absent"
+rect = [236, 140, 272, 330]
+token = "--text"
+ctol = 3
+max = 0
+
+# only an unread Inbox's count is the accent: none in the other counts, some in the Inbox's
+# (a system folder with subfolders has its chevron at the row's end, its count left of it)
+[[probe]]
+id = "B1.counts-not-accent"
+pkg = "B1"
+kind = "absent"
+rect = [216, 116, 266, 420]
+token = "--accent"
+ctol = 24
+max = 0
+
+[[probe]]
+id = "B1.inbox-count-accent"
+pkg = "B1"
+kind = "present"
+rect = [216, 92, 270, 112]
+token = "--accent"
+ctol = 40
+min = 3
+
+[[probe]]
+id = "B2.tab-all-x"
+pkg = "B2"
+kind = "edge"
+axis = "x"
+band = [54, 68]
+from = 342
+to = 375
+expect = 355
+tol = 3
+
+[[probe]]
+id = "B2.tab-unread-x"
+pkg = "B2"
+kind = "edge"
+axis = "x"
+band = [54, 68]
+from = 380
+to = 420
+expect = 389
+tol = 3
+
+[[probe]]
+id = "B2.tab-starred-x"
+pkg = "B2"
+kind = "edge"
+axis = "x"
+band = [54, 68]
+from = 440
+to = 480
+expect = 449
+tol = 3
+
+[[probe]]
+id = "B2.tab-underline"
+pkg = "B2"
+kind = "present"
+rect = [345, 70, 380, 81]
+token = "--accent"
+ctol = 3
+min = 16
+
+# the selected regular row: the longest --on run over x 600-655
+[[probe]]
+id = "A3.selected-row-h"
+pkg = "A3"
+kind = "span"
+axis = "y"
+at = [650, 120]
+scan = [600, 655]
+token = "--on"
+ctol = 4
+expect = 76
+tol = 1
+
+# subject 22 px: ink width of 'Q3 planning: draft agenda for Thursday' (the mockup demo opens it, as the mock does), Segoe UI Semibold: 393 at 22
+[[probe]]
+id = "A2.subject-size"
+pkg = "A2"
+kind = "ink-width"
+rect = [680, 100, 1090, 134]
+expect = 393
+tol = 8
+
+# the content's top-left corner is rounded (radius 8): (285, 41) is outside the arc, so not the page colour
+[[probe]]
+id = "B.corner-round"
+pkg = "B"
+kind = "not-color"
+at = [285, 41]
+token = "--page"
+tol = 3
+
+[[probe]]
+id = "B.corner-top-line"
+pkg = "B"
+kind = "present"
+rect = [300, 40, 320, 41]
+token = "--line"
+min = 10
+ctol = 12
+
+# D: the quoted reply has a 2 px bar at the body's left (x 743), the star is a tile at the right of
+# the sender row, the subject carries its tag chip.
+[[probe]]
+id = "D.quote-bar-x"
+pkg = "D"
+kind = "edge"
+axis = "x"
+line = 535
+from = 700
+to = 800
+bg = "--page"
+delta = 10
+expect = 743
+tol = 3
+
+[[probe]]
+id = "D.star-tile-left"
+pkg = "D"
+kind = "edge"
+axis = "x"
+line = 164
+from = 1216
+to = 1270
+bg = "--page"
+delta = 6
+expect = 1224
+tol = 3
+
+[[probe]]
+id = "D.subject-chip"
+pkg = "D"
+kind = "present"
+rect = [1094, 108, 1160, 128]
+token = "--hover"
+ctol = 3
+min = 100
+
+# D: the content's 1 px top border (kit .content) and the toolbar's right group (More at x 1251).
+[[probe]]
+id = "D.content-top-line"
+pkg = "D"
+kind = "color"
+at = [900, 40]
+token = "--line"
+tol = 3
+
+[[probe]]
+id = "D.toolbar-more-x"
+pkg = "D"
+kind = "edge"
+axis = "x"
+line = 63
+from = 1235
+to = 1279
+bg = "--page"
+delta = 40
+expect = 1251
+tol = 2

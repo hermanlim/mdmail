@@ -1,0 +1,58 @@
+mock = "compose-writing"
+theme = "dark"
+demo = "mockups"
+steps = [
+  "composer new Ada Fernwood <ada@example.com>",
+  "composer set subject Updated plan",
+  "composer set body Thanks for the plan. Could we meet Friday?",
+  "composer ai",
+  "sleep 0.2",
+  "composer state ?? \"focus\":\"Some(Writing(Ask))\"",
+  "key Tab",
+  "composer state ?? \"focus\":\"Some(Writing(Write))\"",
+  "key Shift+Tab",
+  "composer state ?? \"focus\":\"Some(Writing(Ask))\"",
+  "click 1123 429",
+  "key Escape",
+  "composer state ?? \"writing\":true",
+  "key Escape",
+  "composer state ?? \"focus\":\"Some(Comp(Ai))\"",
+  "composer state ?? \"writing\":false",
+  "key-repeat Escape",
+  "composer state ?? \"open\":true",
+  "composer ai",
+  "composer ai",
+  "sleep 0.2",
+  "click 26 105",
+  "composer state ?? \"focus\":\"Some(Comp(Ai))\"",
+  "composer state ?? \"writing\":false",
+  "shell ?? \"view\":\"Mail\"",
+  "composer ai",
+  "sleep 0.6",
+]
+
+[[probe]]
+id = "M14.popup"
+pkg = "M14"
+kind = "color"
+at = [1190, 151]
+token = "--popup"
+tol = 3
+
+[[probe]]
+id = "M14.field"
+pkg = "M14"
+kind = "present"
+rect = [875, 182, 1220, 326]
+token = "--field"
+ctol = 3
+min = 1000
+
+[[probe]]
+id = "M14.action"
+pkg = "M14"
+kind = "present"
+rect = [880, 241, 1060, 414]
+token = "--accent"
+ctol = 5
+min = 500

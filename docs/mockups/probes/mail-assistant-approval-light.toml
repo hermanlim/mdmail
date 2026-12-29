@@ -1,0 +1,98 @@
+# M13 docked transcript and inline approval, in the background demo.
+mock = "mail-assistant-approval"
+theme = "light"
+demo = "mockups"
+steps = [
+  "open 0", "sleep 0.5", "assistant open", "assistant state ?? \"width\":380.0",
+  "assistant send Send an email about the project review.", "sleep 0.3", "assistant state ?? \"approval\":true",
+  "click 1252 774", "sleep 0.3", "assistant state ?? \"busy\":false",
+  "click 1207 107", "assistant state ?? \"rows\":0",
+  "assistant send Send an email about the project review.", "sleep 0.3", "assistant state ?? \"approval\":true",
+  "key Enter", "key-repeat Enter", "sleep 0.3", "assistant state ?? \"approval\":true",
+  "filters", "key Ctrl+R", "shell ?? \"composer\":null", "key Escape",
+  "assistant open", "reply-menu", "key Ctrl+R", "shell ?? \"menu\":true", "key Escape",
+  "sleep 0.3", "click 1125 107", "assistant state ?? \"menu\":true",
+  "key Ctrl+R", "key Ctrl+Shift+R", "key Ctrl+Shift+G", "key Ctrl+Shift+F",
+  "assistant state ?? \"menu\":true", "assistant state ?? \"approval\":true",
+  "key Escape", "key Ctrl+R", "key Ctrl+N", "key j", "key k", "key Delete", "key e", "key v",
+  "shell ?? \"composer\":null", "shell ?? \"reader_id\":\"a0-inbox-m0\"",
+  "reader ?? \"picker\":null", "undo list ?? \"stack\":0", "assistant open",
+  "key Escape", "assistant state ?? \"dock_focused\":true",
+  "key Escape", "assistant state ?? \"open\":true", "assistant state ?? \"approval\":true",
+  "key F6", "assistant state ?? \"focused\":false",
+  "key Shift+F6", "assistant state ?? \"focused\":true",
+  "key F6", "assistant state ?? \"focused\":false",
+  "key Ctrl+Shift+Y", "assistant state ?? \"focused\":true", "assistant state ?? \"close_confirmation\":true",
+  "key Escape", "assistant state ?? \"close_confirmation\":false",
+  "assistant open", "sleep 1.0", "key Shift+Tab", "key Shift+Tab", "key Enter",
+  "sleep 0.3", "assistant state ?? \"busy\":false",
+  "key Escape", "assistant state ?? \"dock_focused\":true", "key Escape", "assistant state ?? \"open\":false",
+  "assistant open", "sleep 0.3", "click 1207 107", "assistant state ?? \"rows\":0",
+  "assistant send Send an email about the project review.", "sleep 0.3", "assistant state ?? \"approval\":true",
+  "click 1258 107", "assistant state ?? \"close_confirmation\":true", "assistant state ?? \"approval\":true",
+  "key Escape", "assistant state ?? \"close_confirmation\":false", "assistant state ?? \"approval\":true",
+  "key Ctrl+Shift+Y", "assistant state ?? \"close_confirmation\":true", "sleep 0.2",
+  "key Ctrl+Shift+Y", "assistant state ?? \"open\":false", "assistant state ?? \"approval\":false",
+  "sleep 0.3", "assistant open", "sleep 0.3", "click 1207 107", "assistant state ?? \"rows\":0",
+  "assistant send Send an email about the project review.", "sleep 0.3", "assistant state ?? \"approval\":true",
+  "hover 1100 650"
+]
+
+[[probe]]
+id = "assistant.splitter"
+pkg = "M13"
+kind = "color"
+at = [900, 520]
+token = "--line"
+tol = 3
+
+[[probe]]
+id = "assistant.header"
+pkg = "M13"
+kind = "color"
+at = [950, 104]
+token = "--bar"
+tol = 3
+
+[[probe]]
+id = "assistant.transcript"
+pkg = "M13"
+kind = "color"
+at = [1130, 540]
+token = "--page"
+tol = 3
+
+[[probe]]
+id = "assistant.bubble"
+pkg = "M13"
+kind = "present"
+rect = [1030, 166, 1267, 202]
+token = "--on"
+ctol = 3
+min = 1200
+
+[[probe]]
+id = "assistant.composer"
+pkg = "M13"
+kind = "color"
+at = [1130, 743]
+token = "--field"
+tol = 3
+
+[[probe]]
+id = "assistant.stop"
+pkg = "M13"
+kind = "present"
+rect = [1234, 758, 1270, 792]
+token = "--accent"
+ctol = 4
+min = 360
+
+[[probe]]
+id = "assistant.danger-border"
+pkg = "M13"
+kind = "present"
+rect = [910, 222, 1270, 474]
+token = "--danger"
+ctol = 3
+min = 240

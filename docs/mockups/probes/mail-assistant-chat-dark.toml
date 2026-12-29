@@ -1,0 +1,109 @@
+# M13 docked transcript and inline approval, in the background demo.
+mock = "mail-assistant"
+theme = "dark"
+demo = "mockups"
+steps = [
+  "assistant open", "assistant send Open the address book.", "folder a0-sent",
+  "sleep 1.0", "assistant state ?? \"navigation_links\":1",
+  "assistant send Open the address book.", "key F6", "key Ctrl+2", "assistant state ?? \"open\":false",
+  "sleep 1.0", "key Ctrl+1",
+  "assistant open", "sleep 0.3", "assistant state ?? \"navigation_links\":2", "click 1207 107",
+  "assistant state ?? \"rows\":0", "key Ctrl+Shift+Y", "assistant state ?? \"open\":false", "folder a0-inbox",
+  "open 0", "sleep 0.5", "tool more", "menu-pick AI assistant", "sleep 0.2", "assistant state ?? \"width\":380.0",
+  "down 900 500", "hover 940 500", "up 940 500", "assistant state ?? \"width\":340.0",
+  "key Ctrl+Shift+Y", "assistant state ?? \"open\":false",
+  "key Ctrl+Shift+Y", "sleep 0.2", "assistant state ?? \"width\":340.0",
+  "down 940 500", "hover 900 500", "assistant state ?? \"width\":380.0",
+  "key Ctrl+Shift+Y", "up 900 500", "assistant state ?? \"open\":false",
+  "key Ctrl+Shift+Y", "sleep 0.2", "assistant state ?? \"width\":340.0",
+  "down 940 500", "hover 900 500", "up 900 500", "assistant state ?? \"width\":380.0",
+  "hover 1100 650", "sleep 0.35", "click 953 774", "assistant state ?? \"menu\":true",
+  "key Escape", "assistant state ?? \"menu\":false",
+  "click 1100 734", "type Summarize the project update.", "key Shift+Enter",
+  "assistant state ?? \"input_lines\":2", "assistant state ?? \"rows\":0",
+  "key Enter", "sleep 0.3", "assistant state ?? \"rows\":3",
+  "key Ctrl+Shift+Y", "assistant state ?? \"open\":false",
+  "key Ctrl+Shift+Y", "assistant state ?? \"rows\":3"
+]
+
+[[probe]]
+id = "assistant.splitter"
+pkg = "M13"
+kind = "color"
+at = [900, 520]
+token = "--line"
+tol = 3
+
+[[probe]]
+id = "assistant.header"
+pkg = "M13"
+kind = "color"
+at = [950, 104]
+token = "--bar"
+tol = 3
+
+[[probe]]
+id = "assistant.transcript"
+pkg = "M13"
+kind = "color"
+at = [1130, 540]
+token = "--page"
+tol = 3
+
+[[probe]]
+id = "assistant.bubble"
+pkg = "M13"
+kind = "present"
+rect = [1030, 166, 1267, 202]
+token = "--on"
+ctol = 3
+min = 1200
+
+[[probe]]
+id = "assistant.composer"
+pkg = "M13"
+kind = "color"
+at = [1130, 743]
+token = "--field"
+tol = 3
+
+[[probe]]
+id = "assistant.send"
+pkg = "M13"
+kind = "present"
+rect = [1234, 758, 1270, 792]
+token = "--accent"
+ctol = 4
+min = 360
+
+[[probe]]
+id = "assistant.table"
+pkg = "M13"
+kind = "present"
+rect = [911, 228, 1160, 314]
+token = "--line"
+ctol = 3
+min = 250
+
+[[probe]]
+id = "font.assistant-provider-top"
+kind = "edge"
+axis = "y"
+band = [1068, 1168]
+from = 98
+to = 114
+expect = 102
+tol = 1
+delta = 45
+
+[[probe]]
+id = "font.reader-subject-top-after-dock"
+kind = "edge"
+axis = "y"
+band = [605, 700]
+from = 88
+to = 133
+bg = "--page"
+expect = 111
+tol = 3
+delta = 45

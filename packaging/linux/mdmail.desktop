@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=mdmail
+GenericName=Mail client
+Comment=Mail, calendar and contacts for Stalwart
+Exec=mdmail %u
+Icon=mdmail
+Terminal=false
+Categories=Network;Email;Office;
+MimeType=x-scheme-handler/mailto;
+StartupWMClass=mdmail
+X-GNOME-UsesNotifications=true

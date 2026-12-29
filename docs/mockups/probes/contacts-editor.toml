@@ -1,0 +1,41 @@
+# Contacts editor: title above the form, Cancel and Save in its footer.
+mock = "contacts-editor"
+theme = "light"
+demo = "mockups"
+steps = [
+    "contacts open", "contacts select 8", "contacts edit",
+    "contacts set 1 Hanna", "fixture-toast-account 1", 'drag-state ?? SaveEditor(Contact)', "key Escape",
+    "contacts save", 'contacts state ?? detail=Some("Hanna Ito")',
+    "contacts edit", "contacts set 1 Hana", "contacts save", 'contacts state ?? detail=Some("Hana Ito")',
+    "contacts select 0", "contacts select 8", "contacts edit", "sleep 6",
+]
+
+[[probe]]
+id = "C6.bar-foot"
+pkg = "C6"
+kind = "edge"
+axis = "y"
+line = 900
+from = 41
+to = 120
+token = "--line"
+ctol = 3
+expect = 84
+tol = 2
+
+[[probe]]
+id = "C6.form-page"
+pkg = "C6"
+kind = "color"
+at = [1250, 500]
+token = "--page"
+tol = 3
+
+[[probe]]
+id = "C6.save-accent"
+pkg = "C6"
+kind = "present"
+rect = [1195, 762, 1264, 786]
+token = "--accent"
+ctol = 4
+min = 400
