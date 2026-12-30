@@ -3968,6 +3968,8 @@ impl Shell {
             }
             Pick::FileSelection(t, selection) => return self.files_selection_tool(cx, t, &selection),
             Pick::ComposeOption(dsn) => return self.compose_option(cx, dsn),
+            Pick::ComposeEncrypt(mode) => return self.compose_encrypt(cx, mode),
+            Pick::ComposeSign => return self.compose_sign(cx),
             Pick::FileIn(folder) => {
                 if let Some(folder) = folder { self.file_in_chosen(cx, &folder); }
                 return;

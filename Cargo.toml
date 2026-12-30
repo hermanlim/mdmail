@@ -78,7 +78,7 @@ mime_guess = "2"
 # S/MIME (CMS EnvelopedData) decryption of encrypted-at-rest messages (src/smime.rs).
 # The same RustCrypto der-0.7 / spki-0.7 generation as the standalone spike; aes, cbc,
 # cipher, sha1 and sha2-0.10 already build in this tree via keyring's Secret Service.
-cms = "0.2"
+cms = { version = "0.2", features = ["builder"] }
 der = { version = "0.7", features = ["pem", "oid", "derive", "std"] }
 spki = "0.7"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
@@ -95,6 +95,12 @@ pkcs8 = { version = "0.10", features = ["encryption", "pem", "3des", "sha1-insec
 # OpenPGP (PGP/MIME and inline PGP) decryption of encrypted mail (src/pgp.rs): pure Rust,
 # no C crypto library, so the macOS bundle builds the same way.
 pgp = { version = "0.23.1", default-features = false }
+# Encrypting outgoing mail and signing it (src/smime.rs, src/pgp.rs, src/secure_send.rs):
+# randomness for CMS EnvelopedData and OpenPGP, and the CMS signer traits.
+rand = "0.8"
+signature = "2"
+# rPGP 0.23 uses rand 0.10 for its message encryption builder.
+rand10 = { package = "rand", version = "0.10" }
 # loads a library at run time: the AppImage engine (Linux) and the Servo engine (servo-reader)
 libloading = { version = "=0.8.9", optional = true }
 

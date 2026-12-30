@@ -299,6 +299,10 @@ pub struct Fields {
     pub read_receipt: bool,
     /// Delivery notification (DSN), asked for this message.
     pub request_dsn: bool,
+    /// Encrypt the message body with S/MIME or OpenPGP (None: plain mail), and whether it is
+    /// also signed with the loaded private key.
+    pub encrypt: crate::secure_send::EncryptMode,
+    pub sign: bool,
     /// Importance (G-077): 1 high, -1 low, 0 normal (no header).
     pub priority: i8,
     pub classification: Option<crate::classification::Label>,
@@ -1993,6 +1997,8 @@ fn outgoing_for_body(f: &Fields, doc: &Doc) -> Outgoing {
             scheduled_filing: None,
             read_receipt: f.read_receipt,
             request_dsn: f.request_dsn,
+            encrypt: f.encrypt,
+            sign: f.sign,
             priority: f.priority.clamp(-1, 1),
             classification: f.classification,
             // the composer's tag menu lists the sidebar's tags, in that order
@@ -2021,6 +2027,7 @@ pub fn cheap_key(f: &Fields) -> u64 {
     rte::with(|e| e.version).hash(&mut h);
     (&f.to, &f.cc, &f.bcc, &f.subject).hash(&mut h);
     (f.from_index, f.plain, f.read_receipt, f.request_dsn, f.priority, f.classification).hash(&mut h);
+    (f.encrypt, f.sign).hash(&mut h);
     (f.from_custom, &f.from_name, &f.from_email).hash(&mut h);
     ST.with(|s| { let s = s.borrow(); (&s.sub_tag, &s.recovered_sub_address).hash(&mut h); });
     (&f.tag_on, &f.missing_attachments, &f.missing_files).hash(&mut h);
@@ -2048,6 +2055,7 @@ pub fn content_key(f: &Fields) -> u64 {
         o.forward_cid_attachments.hash(&mut h);
     }
     (&o.keywords, (o.read_receipt, o.request_dsn), o.priority, o.classification, &o.missing_attachments, &o.missing_files, o.draft_signature).hash(&mut h);
+    (o.encrypt, o.sign).hash(&mut h);
     h.finish()
 }
 

@@ -1412,6 +1412,51 @@ impl Shell {
         cx.request_redraw_all();
     }
 
+    /// Password & sign-in > Recipient keys: the import form's file picker. The picked path is
+    /// shown in the form's row; nothing is read yet.
+    pub(super) fn settings_rkeys_pick(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(path) = crate::automation::pick_files().and_then(|v| v.into_iter().next()) else { return; };
+        let path = path.to_string_lossy().into_owned();
+        {
+            let cache = self.settings_cache();
+            let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            k.sec.rkeys_file = path;
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
+    /// Password & sign-in > Recipient keys > Import: read the chosen PGP public key or S/MIME
+    /// certificate and keep it in the local recipient-key store (public data only).
+    pub(super) fn settings_rkeys_import(&mut self, cx: &mut Cx<'_, Msg>) {
+        let cache = self.settings_cache();
+        let file_path = {
+            let k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            k.sec.rkeys_file.trim().to_owned()
+        };
+        if file_path.is_empty() {
+            self.status = Status::error("Choose the key or certificate file.");
+            cx.request_redraw_all();
+            return;
+        }
+        let imported = (|| -> Result<Vec<crate::secure_send::RecipientKeyInfo>, String> {
+            let bytes = std::fs::read(&file_path).map_err(|e| format!("Could not read the key file: {e}"))?;
+            crate::secure_send::store().import(&bytes)
+        })();
+        match imported {
+            Ok(list) => {
+                let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+                k.sec.rkeys_form = false;
+                k.sec.rkeys_file.clear();
+                let summary: Vec<String> = list.iter().map(|i| format!("{} ({})", i.label, i.emails.join(", "))).collect();
+                self.status = Status::success(format!("Recipient key imported: {}.", summary.join("; ")));
+            }
+            Err(e) => self.status = Status::error(e),
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
     /// A notice from the settings store (the status line).
     pub(crate) fn settings_notice(&mut self, cx: &mut Cx<'_, Msg>, text: &str) {
         self.status = text.into();
@@ -1900,6 +1945,12 @@ impl Shell {
                 cx.request_redraw_all();
             }
             "server.sec.pgp.import" => self.settings_pgp_import(cx),
+            // Recipient keys: the import form's file picker and its Import (local, no server)
+            "server.sec.rkeys.file" => {
+                self.settings_rkeys_pick(cx);
+                cx.request_redraw_all();
+            }
+            "server.sec.rkeys.import" => self.settings_rkeys_import(cx),
             "server.rule.reload" => {
                 self.settings_server_tab.clear();
                 self.settings_server_load();

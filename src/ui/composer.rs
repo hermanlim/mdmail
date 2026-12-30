@@ -402,6 +402,10 @@ pub struct Composer {
     pub read_receipt: bool,
     /// Asks for a delivery notification (DSN, Bulwark `requestDsn`): starts as "Request delivery notifications by default".
     pub request_dsn: bool,
+    /// Encrypt the message body (S/MIME or PGP) and optionally sign it; kept in saved drafts
+    /// through the `X-Mdmail-Crypto` header.
+    pub encrypt: crate::secure_send::EncryptMode,
+    pub sign: bool,
     pub recovered_html: bool,
     pub recovered_keywords: Vec<String>,
     pub classification: Option<crate::classification::Label>,
@@ -623,6 +627,8 @@ impl Composer {
             file_in: None,
             read_receipt: crate::settings::bool_pref("requestReadReceiptDefault", false),
             request_dsn: crate::settings::bool_pref("requestDsnDefault", false),
+            encrypt: crate::secure_send::EncryptMode::None,
+            sign: false,
             recovered_html: false,
             recovered_keywords: Vec::new(),
             classification: None,
@@ -1981,6 +1987,8 @@ impl Composer {
             priority: self.priority,
             read_receipt: self.read_receipt,
             request_dsn: self.request_dsn,
+            encrypt: self.encrypt,
+            sign: self.sign,
             tag_ids: self.recovered_keywords.iter().filter_map(|tag| tag.strip_prefix("$label:").map(str::to_owned)).collect(),
             tag_on: vec![true; self.recovered_keywords.iter().filter(|tag| tag.starts_with("$label:")).count()],
             classification: self.classification,

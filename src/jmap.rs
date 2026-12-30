@@ -1,5 +1,6 @@
 use base64::Engine;
 use crate::mail_operations::{Operation, Phase, RecoveredSend, DRAFT_UNKNOWN, SEND_UNCONFIRMED, SEND_UNKNOWN};
+use crate::secure_send::EncryptMode;
 use serde_json::{json, Value};
 use serde_json::Map;
 use std::collections::{HashMap, HashSet};
@@ -2743,6 +2744,94 @@ impl Client {
         }
     }
 
+    /// Send a message whose body is encrypted (S/MIME or OpenPGP) and optionally signed:
+    /// the full raw MIME is built (`secure_send`), uploaded, imported into Sent and submitted
+    /// with the same envelope rules as an ordinary send. Undo is not offered for these
+    /// (there is no plaintext send copy to restore), and a scheduled encrypted send is
+    /// refused rather than held uncommitted.
+    fn send_encrypted_message(&self, o: &Outgoing, adopted: &mut Option<String>) -> R<Option<String>> {
+        let _ = adopted;
+        if o.send_at.is_some() {
+            return Err("Scheduled send cannot be encrypted yet. Send it now instead.".into());
+        }
+        if parse_addresses(&o.to).is_empty() && parse_addresses(&o.cc).is_empty() && parse_addresses(&o.bcc).is_empty() {
+            return Err("Add at least one recipient.".into());
+        }
+        let ident = self.pick_identity_for(&o.from, o.from_override.as_ref().map(|f| f.1.as_str()), o.identity_id.as_deref())?;
+        let ident_id = ident["id"].as_str().unwrap_or("").to_string();
+        let extra = crate::identities::identity_bcc_extra(&o.to, &o.cc, &o.bcc, &ident);
+        let roles = self.role_ids()?;
+        let sent = roles.get("sent").ok_or("No Sent folder.")?.clone();
+        let token = crate::mdn::random_token();
+        let now = chrono::Utc::now();
+        let raw = crate::secure_send::build_encrypted_message(self, o, &ident, &self.username, &extra, now, &token)?;
+        let (blob, _) = self.upload(raw, "message/rfc822")?;
+        let mut kw = json!({"$seen": true});
+        for k in o.keywords.iter().filter(|k| valid_keyword(k)) {
+            kw[k.to_lowercase().as_str()] = json!(true);
+        }
+        // import straight into Sent: the encrypted body is final and must never be editable
+        // as a plaintext draft; if the submission fails the imported copy is removed again
+        let r = self.call(json!([["Email/import", {
+            "accountId": self.account,
+            "emails": {"m": {"blobId": blob, "mailboxIds": {sent.as_str(): true}, "keywords": kw}}
+        }, "i"]]))?;
+        let eid = r.first()
+            .filter(|v| v[0] == "Email/import")
+            .and_then(|v| v[1]["created"]["m"]["id"].as_str().map(String::from))
+            .ok_or_else(|| {
+                let err = r.first().map(|v| set_error(&v[1]["notCreated"]["m"])).unwrap_or_else(|| "no answer".into());
+                format!("Could not save the encrypted message: {err}")
+            })?;
+        let sub_acc = self.account_for("urn:ietf:params:jmap:submission");
+        let mut rcpts: Vec<String> = parse_addresses(&format!("{},{},{}", o.to, o.cc, o.bcc)).iter()
+            .filter_map(|a| a["email"].as_str().map(String::from)).collect();
+        rcpts.extend(extra.iter().cloned());
+        let identity_mail_from = header_from(&Outgoing { from_override: None, sub_address: None, ..o.clone() }, &ident, &self.username)["email"]
+            .as_str().unwrap_or("").to_string();
+        let mail_from = o.from_override.as_ref().map(|f| f.1.trim().to_string()).filter(|e| e.contains('@')).unwrap_or_else(|| identity_mail_from.clone());
+        let mut sub = json!({"emailId": eid, "identityId": ident_id});
+        let env = send_envelope(&mail_from, &identity_mail_from, None, &rcpts, &extra);
+        if let Some(env) = with_dsn(env, &mail_from, &rcpts, &extra, o.request_dsn && self.offers_dsn()) { sub["envelope"] = env; }
+        let reply = self.call(json!([["EmailSubmission/set", {
+            "accountId": sub_acc, "create": {"s": sub}
+        }, "s"]]));
+        let failure = match &reply {
+            Ok(r) => {
+                let answer = r.iter().find(|v| v[0] == "EmailSubmission/set");
+                match answer {
+                    Some(v) if v[1]["created"]["s"].is_object() => None,
+                    Some(v) => Some(set_error(&v[1]["notCreated"]["s"])),
+                    None => Some("the server returned no submission answer".into()),
+                }
+            }
+            Err(e) => Some(e.clone()),
+        };
+        if let Some(err) = failure {
+            // an answer can be lost after the server accepted the submission: look before
+            // calling it not sent
+            let found = self.call(json!([["EmailSubmission/query", {
+                "accountId": sub_acc, "filter": {"emailIds": [eid]}
+            }, "q"]])).ok()
+                .and_then(|r| r.into_iter().next())
+                .is_some_and(|v| v[1]["ids"].as_array().is_some_and(|ids| !ids.is_empty()));
+            if found {
+                SENT_EMAIL.with(|w| *w.borrow_mut() = Some(eid.clone()));
+                if let Some(old) = o.replaces_draft.as_deref().filter(|old| *old != eid) {
+                    let _ = self.call(json!([["Email/set", {"accountId": self.account, "destroy": [old]}, "d"]]));
+                }
+                return Ok(None);
+            }
+            let _ = self.call(json!([["Email/set", {"accountId": self.account, "destroy": [eid]}, "x"]]));
+            return Err(format!("Not sent: {err}"));
+        }
+        SENT_EMAIL.with(|w| *w.borrow_mut() = Some(eid.clone()));
+        if let Some(old) = o.replaces_draft.as_deref().filter(|old| *old != eid) {
+            let _ = self.call(json!([["Email/set", {"accountId": self.account, "destroy": [old]}, "d"]]));
+        }
+        Ok(None)
+    }
+
     /// Send: create in Drafts, submit (with HOLDFOR for delayed/undo send), then move to Sent.
     /// Returns the submission id (for undo) when the server holds it.
     pub fn send_message(&self, o: &Outgoing) -> R<Option<String>> {
@@ -2756,6 +2845,12 @@ impl Client {
     pub(crate) fn send_message_reviewed(&self, o: &Outgoing, adopted: &mut Option<String>,
         approved: Option<&str>, prompt: &mut Option<String>) -> R<Option<String>>
     {
+        if o.sign && o.encrypt == EncryptMode::None {
+            return Err("Choose S/MIME or PGP encryption to sign the message.".into());
+        }
+        if o.encrypt != EncryptMode::None {
+            return self.send_encrypted_message(o, adopted);
+        }
         let mut op = Operation::open(self, "send", o, o.replaces_draft.as_deref())?;
         if approved.is_some_and(|message_id|
             !matches!(op.phase, Some(Phase::Submit(_))) || !op.unconfirmed || op.message_id != message_id) {
@@ -3646,6 +3741,10 @@ pub struct Outgoing {
     /// `replaces_draft` is a draft an assistant revision replaces, not this composer's own
     /// draft: crash recovery does not adopt it (`recovery::Entry::from_outgoing`).
     pub(crate) assistant_revision: bool,
+    /// The composer's outgoing protection choice: encrypt the body (S/MIME or OpenPGP) and
+    /// optionally sign it. `None` is the ordinary unencrypted message.
+    pub encrypt: EncryptMode,
+    pub sign: bool,
 }
 
 /// One MIME part per CID, even if multiple body images refer to it.
@@ -3659,6 +3758,15 @@ pub(crate) fn unique_inline(parts: impl Iterator<Item = (String, Attachment)>) -
 pub const MISSING_HEADER: &str = "X-Mdmail-Missing-Attachments";
 pub(crate) const SIGNATURE_HEADER: &str = "X-Mdmail-Draft-Signature";
 pub(crate) const RICH_DRAFT_HEADER: &str = "X-Mdmail-Rich-Draft";
+pub(crate) const CRYPTO_DRAFT_HEADER: &str = "X-Mdmail-Crypto";
+
+/// The composer's encryption choice kept in a saved draft: "smime"/"pgp" with an optional
+/// "+sign" (`EncryptMode::header_code`).
+pub(crate) fn draft_crypto(message: &Value) -> (EncryptMode, bool) {
+    let header = message[format!("header:{CRYPTO_DRAFT_HEADER}:asText")].as_str().map(str::to_owned)
+        .or_else(|| message["headers"].as_array().and_then(|h| crate::reader::header(h, CRYPTO_DRAFT_HEADER)));
+    header.map(|h| EncryptMode::from_header_code(&h)).unwrap_or((EncryptMode::None, false))
+}
 
 pub(crate) fn rich_draft_attachments(message: &Value) -> Option<Vec<String>> {
     let header = message[format!("header:{RICH_DRAFT_HEADER}:asText")].as_str().map(str::to_owned)
@@ -3698,6 +3806,10 @@ pub(crate) fn build_email_object(o: &Outgoing, ident: &Value, mailbox: &str, dra
         }
         if let Some(value) = crate::rte::origin::draft_header(&o.text, &o.body_origins) {
             email[format!("header:{}:asText", crate::rte::origin::DRAFT_HEADER)] = json!(value);
+        }
+        let crypto = o.encrypt.header_code(o.sign);
+        if !crypto.is_empty() {
+            email[format!("header:{CRYPTO_DRAFT_HEADER}:asText")] = json!(crypto);
         }
     }
     if o.read_receipt { email["header:Disposition-Notification-To:asAddresses"] = json!([{"email": from["email"]}]); }

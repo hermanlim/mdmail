@@ -293,6 +293,175 @@ pub fn decrypt(p7m: &[u8], cert: &Certificate, key: &RsaPrivateKey) -> Result<Ve
     decrypt_content(&content_alg.oid, &cek, &iv, ct.as_bytes())
 }
 
+// ---- encrypting / signing (outgoing mail) -----------------------------------
+
+/// The e-mail addresses in a certificate's subject (emailAddress, a CN that is an address,
+/// and a subjectAltName rfc822Name when the DER carries one as plain ASCII).
+pub fn cert_emails(cert: &Certificate) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |e: String| {
+        let e = e.trim().to_lowercase();
+        if !e.is_empty() && e.contains('@') && !out.iter().any(|x| *x == e) { out.push(e); }
+    };
+    if let Some(e) = email_of(cert) { push(e); }
+    for rdn in &cert.tbs_certificate.subject.0 {
+        for atv in rdn.0.iter() {
+            if atv.oid == oid("2.5.4.3") {
+                if let Some(text) = attr_text(atv) {
+                    let t = text.trim();
+                    if t.matches('@').count() == 1 && !t.contains(char::is_whitespace) { push(t.to_string()); }
+                }
+            }
+        }
+    }
+    // subjectAltName (2.5.29.17): the raw extension value often holds the ASCII address
+    for ext in cert.tbs_certificate.extensions.iter().flatten() {
+        if ext.extn_id == oid("2.5.29.17") {
+            let raw = String::from_utf8_lossy(ext.extn_value.as_bytes());
+            for tok in raw.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_' | '+'))) {
+                if tok.matches('@').count() == 1 && tok.split_once('@').is_some_and(|(l, r)| !l.is_empty() && r.contains('.')) {
+                    push(tok.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A CMS `ContentInfo` wrapping the DER of `inner` (an EnvelopedData or SignedData SEQUENCE).
+fn wrap_content_info(content_type: &str, inner: &[u8]) -> Result<Vec<u8>, String> {
+    let any_ref = der::AnyRef::try_from(inner).map_err(|e| format!("CMS content: {e}"))?;
+    let ci = ContentInfo { content_type: oid(content_type), content: der::Any::from(any_ref) };
+    ci.to_der().map_err(|e| format!("CMS ContentInfo DER: {e}"))
+}
+
+const OID_DATA: &str = "1.2.840.113549.1.7.1";
+const OID_SHA256_RSA: &str = "1.2.840.113549.1.1.11";
+
+/// Encrypt `inner` (a MIME entity: its Content-Type headers and body) to every recipient
+/// certificate as CMS EnvelopedData (AES-256-CBC content, RSA PKCS#1 v1.5 key transport).
+/// Returns the DER of the CMS ContentInfo, ready for base64 in an `smime.p7m` part.
+pub fn encrypt_mime(inner: &[u8], certs: &[Certificate]) -> Result<Vec<u8>, String> {
+    use aes::Aes256;
+    use cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    use cms::cert::IssuerAndSerialNumber;
+    use cms::content_info::CmsVersion;
+    use cms::enveloped_data::{
+        EncryptedContentInfo, EncryptedKey, EnvelopedData, KeyTransRecipientInfo, RecipientIdentifier, RecipientInfo,
+        RecipientInfos,
+    };
+    use der::asn1::OctetString;
+    if certs.is_empty() {
+        return Err("no S/MIME certificate for the recipients".into());
+    }
+    let mut rng = rand::rngs::OsRng;
+    let mut cek = [0u8; 32];
+    let mut iv = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rng, &mut cek);
+    rand::RngCore::fill_bytes(&mut rng, &mut iv);
+    let ct = cbc::Encryptor::<Aes256>::new_from_slices(&cek, &iv)
+        .map_err(|e| format!("AES-256 key/iv: {e}"))?
+        .encrypt_padded_vec_mut::<Pkcs7>(inner);
+    let content_enc_alg = spki::AlgorithmIdentifierOwned {
+        oid: oid(OID_AES256_CBC),
+        parameters: Some(der::Any::new(der::Tag::OctetString, iv.to_vec()).map_err(|e| format!("CMS IV: {e}"))?),
+    };
+    let encrypted_content = EncryptedContentInfo {
+        content_type: oid(OID_DATA),
+        content_enc_alg,
+        encrypted_content: Some(OctetString::new(ct).map_err(|e| format!("CMS content: {e}"))?),
+    };
+    let mut infos = Vec::new();
+    for cert in certs {
+        let spki = &cert.tbs_certificate.subject_public_key_info;
+        if spki.algorithm.oid != oid(OID_RSA_ENCRYPTION) {
+            return Err("only RSA S/MIME certificates are supported for encryption".into());
+        }
+        let pk = rsa::RsaPublicKey::from_pkcs1_der(spki.subject_public_key.raw_bytes())
+            .map_err(|e| format!("certificate public key: {e}"))?;
+        let enc_key = pk.encrypt(&mut rng, rsa::Pkcs1v15Encrypt, &cek).map_err(|e| format!("CMS key encrypt: {e}"))?;
+        infos.push(RecipientInfo::Ktri(KeyTransRecipientInfo {
+            version: CmsVersion::V0,
+            rid: RecipientIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+                issuer: cert.tbs_certificate.issuer.clone(),
+                serial_number: cert.tbs_certificate.serial_number.clone(),
+            }),
+            key_enc_alg: spki::AlgorithmIdentifierOwned { oid: oid(OID_RSA_ENCRYPTION), parameters: None },
+            enc_key: EncryptedKey::new(enc_key).map_err(|e| format!("CMS key: {e}"))?,
+        }));
+    }
+    let env = EnvelopedData {
+        version: CmsVersion::V0,
+        originator_info: None,
+        recip_infos: RecipientInfos::try_from(infos).map_err(|e| format!("CMS recipients: {e}"))?,
+        encrypted_content,
+        unprotected_attrs: None,
+    };
+    let der = env.to_der().map_err(|e| format!("CMS EnvelopedData DER: {e}"))?;
+    wrap_content_info(OID_ENVELOPED_DATA, &der)
+}
+
+/// RSASSA-PKCS1-v1_5 with SHA-256 as a CMS signer (`rm` only needs this one).
+struct CmsSigner(rsa::pkcs1v15::SigningKey<sha2_0_10::Sha256>);
+
+impl signature::Keypair for CmsSigner {
+    type VerifyingKey = rsa::pkcs1v15::VerifyingKey<sha2_0_10::Sha256>;
+    fn verifying_key(&self) -> Self::VerifyingKey { self.0.verifying_key() }
+}
+
+impl signature::Signer<rsa::pkcs1v15::Signature> for CmsSigner {
+    fn try_sign(&self, msg: &[u8]) -> Result<rsa::pkcs1v15::Signature, signature::Error> { self.0.try_sign(msg) }
+}
+
+impl spki::DynSignatureAlgorithmIdentifier for CmsSigner {
+    fn signature_algorithm_identifier(&self) -> spki::Result<spki::AlgorithmIdentifierOwned> {
+        Ok(spki::AlgorithmIdentifierOwned { oid: oid(OID_SHA256_RSA), parameters: None })
+    }
+}
+
+/// Sign `inner` (a MIME entity whose bytes end in CRLF) with the loaded S/MIME key,
+/// producing a detached `multipart/signed` entity (protocol application/pkcs7-signature,
+/// micalg=sha-256), ready to encrypt or send.
+pub fn sign_mime(inner: &[u8], key: &Key) -> Result<Vec<u8>, String> {
+    use cms::builder::{SignedDataBuilder, SignerInfoBuilder};
+    use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+    use cms::signed_data::{EncapsulatedContentInfo, SignerIdentifier};
+    use sha2_0_10::{Digest, Sha256};
+    // The multipart CRLF before the boundary belongs to the boundary, not the part: the
+    // signed content is the entity without its final CRLF (as receivers canonicalize it).
+    let signed_content = inner.strip_suffix(b"\r\n").unwrap_or(inner);
+    let digest = Sha256::digest(signed_content);
+    let econtent = EncapsulatedContentInfo { econtent_type: oid(OID_DATA), econtent: None };
+    let mut b = SignedDataBuilder::new(&econtent);
+    let alg = spki::AlgorithmIdentifierOwned { oid: oid(OID_SHA256), parameters: None };
+    b.add_digest_algorithm(alg.clone()).map_err(|e| format!("CMS digest: {e}"))?;
+    b.add_certificate(CertificateChoices::Certificate(key.cert.clone())).map_err(|e| format!("CMS certificate: {e}"))?;
+    let signer = CmsSigner(rsa::pkcs1v15::SigningKey::<sha2_0_10::Sha256>::new(key.key.clone()));
+    let sid = SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+        issuer: key.cert.tbs_certificate.issuer.clone(),
+        serial_number: key.cert.tbs_certificate.serial_number.clone(),
+    });
+    let sib = SignerInfoBuilder::new(&signer, sid, alg, &econtent, Some(digest.as_slice()))
+        .map_err(|e| format!("CMS signer: {e}"))?;
+    b.add_signer_info::<CmsSigner, rsa::pkcs1v15::Signature>(sib).map_err(|e| format!("CMS signer: {e}"))?;
+    let ci = b.build().map_err(|e| format!("CMS SignedData: {e}"))?;
+    let sig_der = ci.to_der().map_err(|e| format!("CMS signature DER: {e}"))?;
+    let boundary = format!("----=_SmimeSigned_{}", crate::mdn::random_token().replace('.', "_"));
+    let sig = crate::mdn::base64_body_bytes(&sig_der);
+    let mut out = Vec::new();
+    out.extend_from_slice(format!(
+        "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256;\r\n\tboundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n"
+    ).as_bytes());
+    out.extend_from_slice(inner);
+    if !inner.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!(
+        "--{boundary}\r\nContent-Type: application/pkcs7-signature; name=\"smime.p7s\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"smime.p7s\"\r\n\r\n{sig}\r\n--{boundary}--\r\n"
+    ).as_bytes());
+    Ok(out)
+}
+
 // ---- key / cert store -------------------------------------------------------
 
 /// A recipient certificate + RSA private key pair, loaded once and never logged.
@@ -1211,5 +1380,35 @@ AAECAwQ=\r\n\
             b"x".to_vec()
         );
         clear_key();
+    }
+
+    #[test]
+    fn outgoing_encryption_roundtrips_with_the_decrypter() {
+        let cert = test_cert();
+        let key = test_key();
+        let inner = b"Content-Type: text/plain\r\n\r\nhello s/mime\r\n";
+        let der = encrypt_mime(inner, &[cert.clone()]).unwrap();
+        assert_eq!(decrypt(&der, &cert, &key).unwrap(), inner.to_vec());
+    }
+
+    #[test]
+    fn signed_mime_wraps_the_inner_entity_and_encrypts() {
+        let cert = test_cert();
+        let key = Key { cert: cert.clone(), key: test_key() };
+        let inner = b"Content-Type: text/plain\r\n\r\nhello signed\r\n";
+        let signed = sign_mime(inner, &key).unwrap();
+        let text = String::from_utf8_lossy(&signed);
+        assert!(text.starts_with("Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256;"), "{text}");
+        assert!(text.contains("Content-Type: text/plain\r\n\r\nhello signed\r\n"), "{text}");
+        assert!(text.contains("application/pkcs7-signature; name=\"smime.p7s\""), "{text}");
+        if let Ok(path) = std::env::var("MDMAIL_TEST_DUMP_SIGNED") { let _ = std::fs::write(path, &signed); }
+        let der = encrypt_mime(&signed, &[cert]).unwrap();
+        assert_eq!(decrypt(&der, &key.cert, &key.key).unwrap(), signed);
+    }
+
+    #[test]
+    fn cert_emails_reads_the_subject_address() {
+        let cert = certificate(include_bytes!("../tests/fixtures/send/smime-cert.pem")).unwrap();
+        assert_eq!(cert_emails(&cert), ["send-smime@example.test"]);
     }
 }

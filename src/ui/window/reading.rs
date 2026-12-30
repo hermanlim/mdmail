@@ -326,6 +326,10 @@ pub enum Pick {
     FileIn(Option<String>),
     /// The composer's Options menu: Request read receipt (false), Delivery notification (true).
     ComposeOption(bool),
+    /// The composer's encryption choice: S/MIME or PGP (pressing the chosen one turns it off).
+    ComposeEncrypt(crate::secure_send::EncryptMode),
+    /// The composer's Sign toggle (signs an encrypted message with the loaded key).
+    ComposeSign,
     /// An entry of the message body's menu (`window/body_ctx.rs`).
     Body(crate::ui::body_menu::BodyCmd),
     /// An entry of a settings text row's edit menu (Cut, Copy, Paste, Select all).

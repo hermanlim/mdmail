@@ -61,6 +61,9 @@ fn restore_draft_metadata(composer: &mut Composer, message: &Value) {
     composer.classification = crate::classification::Label::from_draft(message);
     composer.missing = compose::missing_mark(message);
     composer.missing_files = compose::missing_files(message);
+    let (encrypt, sign) = crate::jmap::draft_crypto(message);
+    composer.encrypt = encrypt;
+    composer.sign = sign;
 }
 
 /// What the assistant's reviewed message (`outgoing_json`) carried over from the draft it revises:
@@ -221,6 +224,8 @@ pub struct Sent {
     missing_files: Vec<(String, usize)>,
     read_receipt: bool,
     request_dsn: bool,
+    encrypt: crate::secure_send::EncryptMode,
+    sign: bool,
     recovered_html: bool,
     recovered_keywords: Vec<String>,
     file_in: Option<(String, String)>,
@@ -2301,6 +2306,11 @@ impl Shell {
             if self.compose_offers_dsn() || k.request_dsn {
                 rows.push(Item::new(Pick::ComposeOption(true), "Delivery notification").checked(k.request_dsn).into());
             }
+            rows.push(Item::new(Pick::ComposeEncrypt(crate::secure_send::EncryptMode::Smime), "Encrypt with S/MIME")
+                .checked(k.encrypt == crate::secure_send::EncryptMode::Smime).sep().into());
+            rows.push(Item::new(Pick::ComposeEncrypt(crate::secure_send::EncryptMode::Pgp), "Encrypt with PGP")
+                .checked(k.encrypt == crate::secure_send::EncryptMode::Pgp).into());
+            rows.push(Item::new(Pick::ComposeSign, "Sign message").checked(k.sign).into());
             if k.offers_file_in() {
                 rows.push(action(CPart::FileIn, &menu::escape_access(&k.file_in_label()), icons::MOVE_TO).into());
             }
@@ -2365,6 +2375,13 @@ impl Shell {
         if self.compose_offers_dsn() || k.request_dsn {
             items.push(Item::new(Pick::ComposeOption(true), "Delivery notification").hint("Get a report when the server delivers it").checked(k.request_dsn));
         }
+        items.push(Item::new(Pick::ComposeEncrypt(crate::secure_send::EncryptMode::Smime), "Encrypt with S/MIME")
+            .hint("Keeps the message body to the recipients' certificates")
+            .checked(k.encrypt == crate::secure_send::EncryptMode::Smime));
+        items.push(Item::new(Pick::ComposeEncrypt(crate::secure_send::EncryptMode::Pgp), "Encrypt with PGP")
+            .hint("Keeps the message body to the recipients' PGP keys")
+            .checked(k.encrypt == crate::secure_send::EncryptMode::Pgp));
+        items.push(Item::new(Pick::ComposeSign, "Sign message").hint("Adds your signature with the loaded private key").checked(k.sign));
         let mut menu = Menu::new_marked(items.into_iter().map(Into::into).collect::<Vec<_>>(), anchor.x, anchor.y, false).around(anchor).above().min_width(260.0);
         menu.set_high_contrast(cx.high_contrast());
         self.menu = Some(menu.into());
@@ -2384,6 +2401,26 @@ impl Shell {
         let Some(k) = self.composer.as_mut() else { return };
         k.retain_draft();
         if dsn { k.request_dsn = !k.request_dsn; } else { k.read_receipt = !k.read_receipt; }
+        k.note.clear();
+        cx.request_redraw_all();
+    }
+
+    /// The Options menu's encryption choice: S/MIME or PGP; picking the active one again
+    /// turns encryption off (and signing with it).
+    pub(super) fn compose_encrypt(&mut self, cx: &mut Cx<'_, Msg>, mode: crate::secure_send::EncryptMode) {
+        let Some(k) = self.composer.as_mut() else { return };
+        k.retain_draft();
+        k.encrypt = if k.encrypt == mode { crate::secure_send::EncryptMode::None } else { mode };
+        if k.encrypt == crate::secure_send::EncryptMode::None { k.sign = false; }
+        k.note.clear();
+        cx.request_redraw_all();
+    }
+
+    /// The Options menu's Sign toggle.
+    pub(super) fn compose_sign(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(k) = self.composer.as_mut() else { return };
+        k.retain_draft();
+        k.sign = !k.sign;
         k.note.clear();
         cx.request_redraw_all();
     }
@@ -3100,6 +3137,8 @@ impl Shell {
             missing_files: k.missing_files.clone(),
             read_receipt: k.read_receipt,
             request_dsn: k.request_dsn,
+            encrypt: k.encrypt,
+            sign: k.sign,
             recovered_html: k.recovered_html,
             recovered_keywords: k.recovered_keywords.clone(),
             file_in: k.file_in.clone(),
@@ -3515,6 +3554,8 @@ impl Shell {
                     k.missing_files = u.missing_files;
                     k.read_receipt = u.read_receipt;
                     k.request_dsn = u.request_dsn;
+                    k.encrypt = u.encrypt;
+                    k.sign = u.sign;
                     k.recovered_html = u.recovered_html;
                     k.recovered_keywords = u.recovered_keywords;
                     k.file_in = u.file_in;
@@ -4014,6 +4055,7 @@ impl Shell {
                 let Some(k) = self.composer.as_ref() else { return serde_json::json!({"open": false, "status": self.status, "undo": self.undo.is_some(), "undo_link": self.undo_offered()}).to_string() };
                 let delivery = serde_json::json!({
                     "read_receipt": k.read_receipt, "request_dsn": k.request_dsn, "file_in": k.file_in,
+                    "encrypt": k.encrypt.header_code(k.sign),
                 });
                 let mut state = serde_json::json!({
                     "open": true, "title": k.title, "of": k.of,
@@ -4834,6 +4876,8 @@ mod after_send_tests {
             missing_files: Vec::new(),
             read_receipt: false,
             request_dsn: false,
+            encrypt: crate::secure_send::EncryptMode::None,
+            sign: false,
             recovered_html: false,
             recovered_keywords: Vec::new(),
             file_in: Some(("folder-s1".into(), "Projects".into())),
@@ -4985,7 +5029,8 @@ mod after_send_tests {
             title: "Reply".into(), of: "orig-1".into(), source_row_id: Some(shared_row.clone()),
             fields: Default::default(), body, omitted_image_recovery: None, from_index: 0, priority: 0,
             classification: None, from_override: None, missing: None, missing_files: Vec::new(),
-            read_receipt: false, request_dsn: false, recovered_html: false, recovered_keywords: Vec::new(),
+            read_receipt: false, request_dsn: false,
+            encrypt: crate::secure_send::EncryptMode::None, sign: false, recovered_html: false, recovered_keywords: Vec::new(),
             file_in: None, disable_warnings: Vec::new(), state: compose::snapshot(), style: None,
             style_login: String::new(), names: Default::default(), after: None,
             earlier: None,

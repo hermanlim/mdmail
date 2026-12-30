@@ -102,6 +102,7 @@ mod packaging_tests;
 mod sieve;
 mod smime;
 mod pgp;
+pub mod secure_send;
 mod templates;
 mod tplflow;
 mod spam;

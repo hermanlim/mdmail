@@ -11,7 +11,10 @@
 
 use crate::jmap::Client;
 use crate::smime::{self, Attachment, Decoded};
-use pgp::composed::{Deserializable, Message, PublicOrSecret, SignedSecretKey};
+use pgp::composed::{
+    ArmorOptions, Deserializable, Message, MessageBuilder, PublicOrSecret, SignedPublicKey, SignedSecretKey,
+};
+use pgp::crypto::{hash::HashAlgorithm, sym::SymmetricKeyAlgorithm};
 use pgp::types::{KeyDetails, Password};
 use serde_json::{json, Value};
 
@@ -207,6 +210,137 @@ pub fn import_key(key_bytes: &[u8], passphrase: Option<&str>) -> Result<KeyInfo,
         return Err("the system keystore refused the key".into());
     }
     Ok(first)
+}
+
+// ---------------------------------------------------------------- sending
+
+const PUB_BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
+const PUB_END: &str = "-----END PGP PUBLIC KEY BLOCK-----";
+
+/// Parse one or more public keys from an ASCII-armored ring or binary OpenPGP key
+/// data. A secret key block handed in is converted to its public half (the recipient's
+/// public key is all encryption needs).
+pub fn parse_public_keys(data: &[u8]) -> Result<Vec<SignedPublicKey>, String> {
+    let text = String::from_utf8_lossy(data);
+    let mut keys = Vec::new();
+    if text.contains(ARMOR_BEGIN) {
+        keys.extend(parse_keys(data)?.into_iter().map(|k| k.to_public_key()));
+    } else if text.contains(PUB_BEGIN) {
+        let mut rest = text.as_ref();
+        while let Some(start) = rest.find(PUB_BEGIN) {
+            let tail = &rest[start..];
+            let end = tail.find(PUB_END).ok_or_else(|| "the PGP public key block is not closed".to_string())?;
+            let block = &tail[..end + PUB_END.len()];
+            let (key, _) = SignedPublicKey::from_armor_single(std::io::Cursor::new(block.as_bytes()))
+                .map_err(|e| format!("PGP public key: {e}"))?;
+            keys.push(key);
+            rest = &tail[end + PUB_END.len()..];
+        }
+    } else {
+        let (iter, _) = PublicOrSecret::from_reader_many(std::io::Cursor::new(data))
+            .map_err(|e| format!("PGP key: {e}"))?;
+        for item in iter {
+            match item.map_err(|e| format!("PGP key: {e}"))? {
+                PublicOrSecret::Public(key) => keys.push(key),
+                PublicOrSecret::Secret(key) => keys.push(key.to_public_key()),
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Err("no PGP public key found (an armored PUBLIC KEY BLOCK is needed)".into());
+    }
+    Ok(keys)
+}
+
+/// The e-mail addresses inside a key's user ids (`Name <a@b>` or a bare address).
+pub fn public_key_emails(key: &SignedPublicKey) -> Vec<String> {
+    let mut out = Vec::new();
+    for user in &key.details.users {
+        let Some(id) = user.id.as_str() else { continue };
+        let mut found = false;
+        if let Some(open) = id.find('<') {
+            if let Some(close) = id[open + 1..].find('>') {
+                let email = id[open + 1..open + 1 + close].trim();
+                if email.contains('@') {
+                    push_email(&mut out, email);
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            for word in id.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '(' || c == ')') {
+                let word = word.trim_matches(|c: char| matches!(c, '<' | '>' | '"' | '\''));
+                if word.contains('@') {
+                    push_email(&mut out, word);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_email(out: &mut Vec<String>, email: &str) {
+    let email = email.trim().to_lowercase();
+    if !email.is_empty() && !out.iter().any(|e| *e == email) {
+        out.push(email);
+    }
+}
+
+/// The primary user id of a public key, one line.
+pub fn public_key_label(key: &SignedPublicKey) -> String {
+    key.details
+        .users
+        .iter()
+        .filter_map(|u| u.id.as_str())
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| key.fingerprint().to_string())
+}
+
+/// The fingerprint of a public key as lowercase hex.
+pub fn public_key_fingerprint(key: &SignedPublicKey) -> String {
+    key.fingerprint().to_string()
+}
+
+/// The encryption subkey of a public key, when one is marked for encryption (or falls
+/// back to any subkey with an encryption-capable algorithm). Primary keys are usually
+/// signing keys (EdDSA, ECDSA), so encrypting to the primary alone fails.
+fn encryption_subkey(key: &SignedPublicKey) -> Option<&pgp::composed::SignedPublicSubKey> {
+    use pgp::crypto::public_key::PublicKeyAlgorithm as Alg;
+    let usable = |k: &pgp::composed::SignedPublicSubKey| matches!(
+        k.key.algorithm(),
+        Alg::RSA | Alg::RSAEncrypt | Alg::ECDH | Alg::X25519 | Alg::X448 | Alg::Elgamal | Alg::ElgamalEncrypt
+    );
+    key.public_subkeys
+        .iter()
+        .find(|k| usable(k) && k.signatures.iter().any(|s| { let f = s.key_flags(); f.encrypt_comms() || f.encrypt_storage() }))
+        .or_else(|| key.public_subkeys.iter().find(|k| usable(k)))
+}
+
+/// Encrypt `plain` (the inner MIME entity) to every recipient key, optionally signing it
+/// with the first stored secret key. The subject is left to the outer message headers.
+/// Returns ASCII-armored OpenPGP message text (PGP/MIME's second part).
+pub fn encrypt_message(plain: &[u8], recipients: &[SignedPublicKey], signer: Option<&SignedSecretKey>) -> Result<String, String> {
+    if recipients.is_empty() {
+        return Err("no PGP key for the recipients".into());
+    }
+    let mut builder = MessageBuilder::from_bytes("", plain.to_vec());
+    if let Some(sk) = signer {
+        builder.sign(&sk.primary_key, Password::empty(), HashAlgorithm::Sha256);
+    }
+    let mut rng = rand10::rng();
+    let mut builder = builder.seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+    for key in recipients {
+        match encryption_subkey(key) {
+            Some(sub) => builder.encrypt_to_key(&mut rng, sub).map_err(|e| format!("PGP encrypt: {e}"))?,
+            None => builder.encrypt_to_key(&mut rng, key).map_err(|e| format!("PGP encrypt: {e}"))?,
+        };
+    }
+    builder
+        .to_armored_string(&mut rng, ArmorOptions::default())
+        .map_err(|e| format!("PGP armor: {e}"))
 }
 
 // ---------------------------------------------------------------- decrypting
@@ -611,5 +745,25 @@ pub(crate) mod tests {
         }
         assert_eq!(tries.get(), 1);
         clear_key();
+    }
+
+    #[test]
+    fn encrypts_to_the_fixture_public_key_and_decrypts() {
+        let secret = fixture_key();
+        let public = parse_public_keys(include_bytes!("../tests/fixtures/pgp/key.asc")).unwrap();
+        assert_eq!(public_key_emails(&public[0]), ["pgp-fixture@example.test"]);
+        let inner = b"Content-Type: text/plain\r\n\r\nhello pgp\r\n";
+        let armored = encrypt_message(inner, &public, None).unwrap();
+        assert!(armored.starts_with("-----BEGIN PGP MESSAGE-----"), "{armored}");
+        assert_eq!(decrypt_with(armored.as_bytes(), &secret).unwrap(), inner.to_vec());
+    }
+
+    #[test]
+    fn signs_inside_the_encryption() {
+        let secret = fixture_key();
+        let public = parse_public_keys(include_bytes!("../tests/fixtures/pgp/key.asc")).unwrap();
+        let armored = encrypt_message(b"secret text", &public, Some(&secret[0])).unwrap();
+        if let Ok(path) = std::env::var("MDMAIL_TEST_DUMP_PGP_SIGNED") { let _ = std::fs::write(path, &armored); }
+        assert_eq!(decrypt_with(armored.as_bytes(), &secret).unwrap(), b"secret text".to_vec());
     }
 }

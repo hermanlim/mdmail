@@ -65,7 +65,12 @@ fn ensure_angles(id: &str) -> String {
 
 /// UTF-8 text as base64 wrapped at 76 characters (RFC 2045).
 pub fn base64_body(text: &str) -> String {
-    let b = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    base64_body_bytes(text.as_bytes())
+}
+
+/// Arbitrary bytes as base64 wrapped at 76 characters (RFC 2045).
+pub fn base64_body_bytes(data: &[u8]) -> String {
+    let b = base64::engine::general_purpose::STANDARD.encode(data);
     b.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join("\r\n")
 }
 

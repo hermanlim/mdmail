@@ -481,6 +481,10 @@ pub struct State {
     pub pgp_form: bool,
     pub pgp_file: String,
     pub pgp_pass: String,
+    /// Recipient public key import form (Settings > Password & sign-in > Recipient keys): the
+    /// chosen file's path, in memory only until the import runs (see src/secure_send.rs).
+    pub rkeys_form: bool,
+    pub rkeys_file: String,
 }
 
 impl State {
@@ -537,6 +541,8 @@ impl State {
         self.smime_cert.clear(); self.smime_key.clear(); self.smime_pass.clear();
         self.pgp_form = false;
         self.pgp_file.clear(); self.pgp_pass.clear();
+        self.rkeys_form = false;
+        self.rkeys_file.clear();
         self.enc_pick = None;
         self.client_secret = Default::default();
         self.client_remove_secret = false;
@@ -661,6 +667,7 @@ pub fn rows(st: &State) -> Option<Vec<SettingRow>> {
     if st.crypto_available { crypto_rows(&mut out, st); }
     smime_rows(st, &mut out);
     pgp_rows(st, &mut out);
+    rkeys_rows(st, &mut out);
     Some(out)
 }
 
@@ -812,6 +819,31 @@ fn pgp_form_rows(st: &State, out: &mut Vec<SettingRow>) {
     out.push(row("password", "server.sec.pgp.pass", "Key passphrase", "Only for a passphrase-protected key; leave empty otherwise.", &st.pgp_pass, false));
     out.push(row("button", "server.sec.pgp.import", "", "Import the secret key into this computer's keychain.", "Import", false));
     out.push(row("button", "server.sec.pgp.cancel", "", "", "Cancel", false));
+}
+
+/// The recipient public keys used to encrypt outgoing mail: the list kept on this computer
+/// (`src/secure_send.rs`), each with a Remove button, plus the import form.
+fn rkeys_rows(st: &State, out: &mut Vec<SettingRow>) {
+    out.push(row("section", "", "Recipient keys", "Public keys and certificates used to encrypt mail you send. Kept on this computer, never uploaded.", "", false));
+    let entries = crate::secure_send::store().entries();
+    if entries.is_empty() {
+        out.push(row("value", "server.sec.rkeys.status", "Recipient keys", "Import a recipient's PGP public key or S/MIME certificate to encrypt mail to them.", "None imported", false));
+    } else {
+        for k in &entries {
+            let kind = k.kind.label();
+            let text = format!("{} · {}", k.label, k.emails.join(", "));
+            out.push(row("value", "", kind, "", &text, false));
+            out.push(row("button", &format!("server.sec.rkeys.remove:{}", k.id), "", "Remove this recipient key.", "Remove\u{2026}", false));
+        }
+    }
+    if st.rkeys_form {
+        let file = if st.rkeys_file.is_empty() { "Choose key or certificate file\u{2026}" } else { st.rkeys_file.as_str() };
+        out.push(row("button", "server.sec.rkeys.file", "Key or certificate file", "The recipient's PGP public key (.asc) or S/MIME certificate (.pem, .cer or .der).", file, false));
+        out.push(row("button", "server.sec.rkeys.import", "", "Save this public key on this computer for encrypting mail to its address.", "Import", false));
+        out.push(row("button", "server.sec.rkeys.cancel", "", "", "Cancel", false));
+    } else {
+        out.push(row("button", "server.sec.rkeys.new", "", "Import a recipient's PGP public key or S/MIME certificate.", "Import recipient key\u{2026}", false));
+    }
 }
 
 // ---------------------------------------------------------------- edits and buttons
@@ -1067,6 +1099,11 @@ pub fn disclosure(st: &mut State, action: &str) -> bool {
             st.pgp_form = false;
             st.pgp_file.clear(); st.pgp_pass.clear();
         }
+        "rkeys.new" => st.rkeys_form = true,
+        "rkeys.cancel" => {
+            st.rkeys_form = false;
+            st.rkeys_file.clear();
+        }
         "app.new" | "app.more" | "app.cancel" | "key.new" | "key.more" | "key.cancel" => {
             let (name, verb) = action.split_once('.').unwrap();
             let (form, desc, expires, ips) = if name == "app" {
@@ -1251,6 +1288,13 @@ fn button_at(st: &mut State, what: &str, now: std::time::Instant, asked: bool) -
     let arm = |st: &mut State| { st.confirm = key.clone(); st.confirm_at = Some(now); };
     st.status.clear();
     let epoch = st.epoch;
+    if let Some(id) = what.strip_prefix("rkeys.remove:") {
+        let id = id.to_string();
+        return run(st, move |_c| {
+            crate::secure_send::store().remove(&id);
+            Ok(Box::new(move |s: &mut State| s.status = "Recipient key removed.".into()) as Update)
+        });
+    }
     match what {
         "pw.change" => {
             if st.pw_cur.is_empty() { return refuse(st, "Enter your current password."); }
@@ -2299,5 +2343,40 @@ mod tests {
         job(&c, &shared).expect("removed");
         assert!(!crate::pgp::stored(), "clear_key ran");
         assert!(crate::pgp::info().is_none());
+    }
+
+    #[test]
+    fn recipient_key_section_lists_imports_and_removes() {
+        let _g = crate::secure_send::tests::env_lock();
+        let path = std::env::temp_dir().join(format!("mdmail-rkeys-sec-{}.json", crate::login_store::new_id()));
+        let _ = std::fs::remove_file(&path);
+        std::env::set_var("MDMAIL_RECIPIENT_KEYS", &path);
+        let mut st = page();
+        let r = rows(&st).unwrap();
+        assert!(r.iter().any(|x| x.kind == "section" && x.label == "Recipient keys"));
+        assert_eq!(r.iter().find(|x| x.key == "server.sec.rkeys.status").map(|x| x.text.as_str()), Some("None imported"));
+        assert!(r.iter().any(|x| x.key == "server.sec.rkeys.new"));
+        assert!(disclosure(&mut st, "rkeys.new"));
+        st.rkeys_file = "/tmp/key.asc".into();
+        let r = rows(&st).unwrap();
+        assert!(r.iter().any(|x| x.key == "server.sec.rkeys.file"));
+        assert!(r.iter().any(|x| x.key == "server.sec.rkeys.import"));
+        assert!(r.iter().any(|x| x.key == "server.sec.rkeys.cancel"));
+        assert!(disclosure(&mut st, "rkeys.cancel"));
+        assert!(!st.rkeys_form && st.rkeys_file.is_empty());
+        let imported = crate::secure_send::store().import(include_bytes!("../tests/fixtures/pgp/key.asc")).unwrap();
+        let r = rows(&st).unwrap();
+        let remove_key = format!("server.sec.rkeys.remove:{}", imported[0].id);
+        assert!(r.iter().any(|x| x.key == remove_key), "{r:?}");
+        assert!(r.iter().any(|x| x.text.contains("pgp-fixture@example.test")));
+        let c = Client::fake("https://mail.example.test", "test", &[], |_| unreachable!("removal makes no request"));
+        st.owner = c.state_key();
+        let job = button(&mut st, &format!("rkeys.remove:{}", imported[0].id)).expect("the job");
+        let shared: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::server_settings::Cache::default()));
+        shared.lock().unwrap().sec = st;
+        job(&c, &shared).expect("removed");
+        assert!(crate::secure_send::store().entries().is_empty());
+        std::env::remove_var("MDMAIL_RECIPIENT_KEYS");
+        let _ = std::fs::remove_file(&path);
     }
 }
