@@ -1456,6 +1456,32 @@ impl Shell {
         sources
     }
 
+    /// The window's current view for the assistant's turn: the page, and on the mail page the
+    /// folder (or tag) and list the user is looking at, with its account and login ids.
+    fn ai_view_context(&self) -> context::ViewContext {
+        let mut v = context::ViewContext { view: self.view.label().to_string(), ..Default::default() };
+        if self.view != RailItem::Mail {
+            return v;
+        }
+        v.tab = Some(self.tab.label().to_string());
+        v.rows = Some(self.mlist.rows.len());
+        v.search = self.searching.as_ref().map(|s| s.text.clone()).filter(|t| !t.trim().is_empty());
+        if let Some(id) = self.open.as_deref() {
+            let boxes = mail::mailboxes();
+            v.folder = context::mailbox_path(&boxes, id);
+        } else if let Some(id) = self.open_tag.as_deref() {
+            v.tag = self.tree.tag(id).map(|t| t.name.clone());
+        }
+        if let Session::Live { client } = &self.session {
+            v.account = Some(client.username.clone()).filter(|u| !u.is_empty());
+            let account = if self.open.is_some() || self.open_tag.is_some() { mail::mailboxes_account() } else { String::new() };
+            let account = if account.is_empty() { client.account.clone() } else { account };
+            if !account.is_empty() { v.account_id = Some(account); }
+            v.login = Some(client.login_key().to_owned()).filter(|l| !l.is_empty());
+        }
+        v
+    }
+
     fn ai_link_identity(&self, row: &str, sources: &Sources) -> Option<MessageId> {
         if let Session::Demo { account } = self.session {
             return Some(match crate::unified::parse_row(row) {
@@ -1607,6 +1633,7 @@ impl Shell {
         }
         let opened = opened.map(|(id, _)| id);
         let conversation = self.ai.conversation.take();
+        let view_context = self.ai_view_context();
         let mut run = Run::new(visible.map(|row| (row, opened.clone())), passage_subject);
         let (id, cancel, approval_scope) = (run.id.clone(), run.cancel.clone(), run.approval_scope.clone());
         let generation = app::session_gen();
@@ -1640,7 +1667,7 @@ impl Shell {
                 login: mail.list[0].2.id.clone(), events: Default::default(), log_id, chat_id, undo_source: Some(mail.clone()) });
             let ctx = tools::Ctx::new(&settings, host.clone(), mail, cancel);
             let open = opened.as_ref().map(|message| context::OpenMessage { message: message.message(), subject: &subject });
-            let _ = convo.send(&provider, &ctx, &text, open, &selection, |event| { host.emit(event); });
+            let _ = convo.send_with_view(&provider, &ctx, &text, open, &selection, &view_context, |event| { host.emit(event); });
             ctx.invalidate();
             ai_finished(id, generation, Some(convo));
         });

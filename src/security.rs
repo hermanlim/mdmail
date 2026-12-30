@@ -476,6 +476,11 @@ pub struct State {
     pub smime_cert: String,
     pub smime_key: String,
     pub smime_pass: String,
+    /// PGP key import form (Settings > Password & sign-in): the chosen key file's path and the
+    /// optional passphrase, in memory only until the import runs (keystore, see src/pgp.rs).
+    pub pgp_form: bool,
+    pub pgp_file: String,
+    pub pgp_pass: String,
 }
 
 impl State {
@@ -527,9 +532,11 @@ impl State {
         self.shown = None;
         self.pk_key.clear();
         self.confirm.clear();
-        // the S/MIME import form's chosen file paths are dropped with the page's other input
+        // the S/MIME and PGP import forms' chosen file paths are dropped with the page's other input
         self.smime_form = false;
         self.smime_cert.clear(); self.smime_key.clear(); self.smime_pass.clear();
+        self.pgp_form = false;
+        self.pgp_file.clear(); self.pgp_pass.clear();
         self.enc_pick = None;
         self.client_secret = Default::default();
         self.client_remove_secret = false;
@@ -653,6 +660,7 @@ pub fn rows(st: &State) -> Option<Vec<SettingRow>> {
     if st.api_keys_available { credential_rows(&mut out, st, Kind::ApiKey); }
     if st.crypto_available { crypto_rows(&mut out, st); }
     smime_rows(st, &mut out);
+    pgp_rows(st, &mut out);
     Some(out)
 }
 
@@ -770,6 +778,42 @@ fn smime_form_rows(st: &State, out: &mut Vec<SettingRow>) {
     out.push(row("button", "server.sec.smime.cancel", "", "", "Cancel", false));
 }
 
+/// The reader's OpenPGP key: imported from the UI into the system keystore, kept on this
+/// computer only. Shows the stored key's user id and a short fingerprint, plus the import form.
+fn pgp_rows(st: &State, out: &mut Vec<SettingRow>) {
+    out.push(row("section", "", "PGP key", "Your OpenPGP secret key, kept in this computer's keychain, to read PGP-encrypted mail.", "", false));
+    match crate::pgp::info() {
+        Some(keys) => {
+            let text: Vec<String> = keys.iter().map(|k| {
+                let fp = k.fingerprint.to_uppercase();
+                let short = fp.get(fp.len().saturating_sub(16)..).unwrap_or(&fp).to_string();
+                format!("{} ({short})", k.user)
+            }).collect();
+            out.push(row("value", "server.sec.pgp.status", "PGP key", "", &text.join(" · "), false));
+        }
+        None => {
+            out.push(row("value", "server.sec.pgp.status", "PGP key", "Import your OpenPGP private key to read PGP-encrypted mail.", "Not imported", false));
+        }
+    }
+    if crate::pgp::stored() {
+        out.push(row("button", "server.sec.pgp.remove", "", "Forget this key: PGP-encrypted mail can no longer be read here.", "Remove PGP key\u{2026}", false));
+    }
+    if st.pgp_form { pgp_form_rows(st, out) }
+    else {
+        out.push(row("button", "server.sec.pgp.new", "", "Import your OpenPGP secret key (armored .asc or binary .gpg/.pgp).", "Import PGP key\u{2026}", false));
+    }
+}
+
+/// The PGP import form: the key file is picked with the system dialog, the passphrase is
+/// typed here only for a passphrase-protected key, and Import stores the unlocked key.
+fn pgp_form_rows(st: &State, out: &mut Vec<SettingRow>) {
+    let file = if st.pgp_file.is_empty() { "Choose PGP key file\u{2026}" } else { st.pgp_file.as_str() };
+    out.push(row("button", "server.sec.pgp.file", "PGP key file", "Your OpenPGP secret key (armored .asc or binary .gpg/.pgp).", file, false));
+    out.push(row("password", "server.sec.pgp.pass", "Key passphrase", "Only for a passphrase-protected key; leave empty otherwise.", &st.pgp_pass, false));
+    out.push(row("button", "server.sec.pgp.import", "", "Import the secret key into this computer's keychain.", "Import", false));
+    out.push(row("button", "server.sec.pgp.cancel", "", "", "Cancel", false));
+}
+
 // ---------------------------------------------------------------- edits and buttons
 
 /// Typing in a field of the page. Nothing is sent.
@@ -804,6 +848,7 @@ pub fn edit(st: &mut State, field: &str, value: &Value) {
         "pk.desc" => st.pk_desc = text(),
         "pk.key" => st.pk_key = text(),
         "smime.pass" => st.smime_pass = text(),
+        "pgp.pass" => st.pgp_pass = text(),
         "enc.append" => st.enc_append = value.as_bool().unwrap_or(false),
         "enc.spam" => st.enc_spam = value.as_bool().unwrap_or(false),
         // read-only text (the secret and link being shown): ignore edits
@@ -1017,6 +1062,11 @@ pub fn disclosure(st: &mut State, action: &str) -> bool {
             st.smime_form = false;
             st.smime_cert.clear(); st.smime_key.clear(); st.smime_pass.clear();
         }
+        "pgp.new" => st.pgp_form = true,
+        "pgp.cancel" => {
+            st.pgp_form = false;
+            st.pgp_file.clear(); st.pgp_pass.clear();
+        }
         "app.new" | "app.more" | "app.cancel" | "key.new" | "key.more" | "key.cancel" => {
             let (name, verb) = action.split_once('.').unwrap();
             let (form, desc, expires, ips) = if name == "app" {
@@ -1173,6 +1223,8 @@ pub fn confirm_prompt(st: &State, what: &str) -> Option<(&'static str, &'static 
             "New mail is stored without encryption from then on. Mail already stored stays encrypted.", "Turn off")),
         "smime.remove" if crate::smime::stored() => Some(("Remove the S/MIME key?",
             "Mail the server stores encrypted can no longer be read here until you import the key again.", "Remove")),
+        "pgp.remove" if crate::pgp::stored() => Some(("Remove the PGP key?",
+            "PGP-encrypted mail can no longer be read here until you import the key again.", "Remove")),
         _ => None,
     }
 }
@@ -1399,6 +1451,14 @@ fn button_at(st: &mut State, what: &str, now: std::time::Instant, asked: bool) -
             run(st, move |_c| {
                 crate::smime::clear_key();
                 Ok(Box::new(move |s: &mut State| s.status = "S/MIME key removed.".into()) as Update)
+            })
+        }
+        "pgp.remove" => {
+            if !crate::pgp::stored() { return None; }
+            if !confirmed { arm(st); return noop(); }
+            run(st, move |_c| {
+                crate::pgp::clear_key();
+                Ok(Box::new(move |s: &mut State| s.status = "PGP key removed.".into()) as Update)
             })
         }
         _ => None,
@@ -2200,5 +2260,44 @@ mod tests {
         job(&c, &shared).expect("removed");
         assert!(!crate::smime::stored(), "clear_key ran");
         assert!(crate::smime::info().is_none());
+    }
+
+    #[test]
+    fn pgp_key_section_lists_imports_and_removes_the_key() {
+        let _g = crate::pgp::tests::test_store_lock();
+        crate::pgp::clear_key();
+        if std::env::var_os(crate::pgp::KEY_ENV).is_some() { return; }
+        let mut st = page();
+        let r = rows(&st).unwrap();
+        assert!(r.iter().any(|x| x.kind == "section" && x.label == "PGP key"));
+        assert_eq!(r.iter().find(|x| x.key == "server.sec.pgp.status").map(|x| x.text.as_str()), Some("Not imported"));
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.new"));
+        assert!(!r.iter().any(|x| x.key == "server.sec.pgp.remove"), "no Remove without a key");
+        assert!(confirm_prompt(&st, "pgp.remove").is_none(), "no question without a key");
+        assert!(disclosure(&mut st, "pgp.new"));
+        st.pgp_file = "/tmp/key.asc".into();
+        let r = rows(&st).unwrap();
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.file"));
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.pass"));
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.import"));
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.cancel"));
+        assert!(disclosure(&mut st, "pgp.cancel"));
+        assert!(!st.pgp_form && st.pgp_file.is_empty() && st.pgp_pass.is_empty());
+        crate::pgp::import_key(include_bytes!("../tests/fixtures/pgp/key.asc"), None).unwrap();
+        assert!(crate::pgp::stored());
+        let r = rows(&st).unwrap();
+        assert!(r.iter().any(|x| x.key == "server.sec.pgp.remove"));
+        assert!(r.iter().find(|x| x.key == "server.sec.pgp.status").map(|x| x.text.as_str()).unwrap_or("").contains("PGP Fixture"));
+        let (_, _, action) = confirm_prompt(&st, "pgp.remove").expect("the question");
+        assert_eq!(action, "Remove");
+        let c = Client::fake("https://mail.example.test", "test", &[], |_| unreachable!("removal makes no request"));
+        st.owner = c.state_key();
+        let job = confirmed_button(&mut st, "pgp.remove").expect("the job");
+        assert!(st.busy);
+        let shared: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::server_settings::Cache::default()));
+        shared.lock().unwrap().sec = st;
+        job(&c, &shared).expect("removed");
+        assert!(!crate::pgp::stored(), "clear_key ran");
+        assert!(crate::pgp::info().is_none());
     }
 }

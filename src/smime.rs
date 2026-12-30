@@ -640,7 +640,7 @@ fn body_structure_has_p7m(part: &Value) -> bool {
 
 /// One file found inside the decrypted inner MIME.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Attachment {
+pub(crate) struct Attachment {
     pub name: String,
     pub mime: String,
     pub data: Vec<u8>,
@@ -655,18 +655,32 @@ struct Inline {
 }
 
 /// The inner MIME of a decrypted message, in the shapes the reader already renders.
-struct Decoded {
-    text: Option<String>,
-    html: Option<String>,
-    attachments: Vec<Attachment>,
+pub(crate) struct Decoded {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub attachments: Vec<Attachment>,
     inline: Vec<Inline>,
 }
+
+impl Decoded {
+    /// Whether anything was found to show: a body or at least an attachment.
+    pub(crate) fn has_content(&self) -> bool {
+        self.text.is_some() || self.html.is_some() || !self.attachments.is_empty()
+    }
+}
+
+/// The plain text of an OpenPGP message that is not itself MIME (inline PGP mail, or a PGP
+/// literal that carries plain text).
+pub(crate) fn text_decoded(text: String) -> Decoded {
+    Decoded { text: Some(text), html: None, attachments: Vec::new(), inline: Vec::new() }
+}
+
 
 /// Re-parse the decrypted inner MIME with `mail-parser`, picking out the text and
 /// HTML bodies, the (fetchable) attachments and the inline parts the HTML refers to
 /// by `cid:`. Mirrors the assistant's `message_preview` part walk so the same crate
-/// version is used the same way.
-fn decode_inner(inner: &[u8]) -> Option<Decoded> {
+/// version is used the same way. Shared with OpenPGP (src/pgp.rs).
+pub(crate) fn decode_inner(inner: &[u8]) -> Option<Decoded> {
     use mail_parser::MessageParser;
     let message = MessageParser::new().parse(inner)?;
     let mut out = Decoded { text: None, html: None, attachments: Vec::new(), inline: Vec::new() };
@@ -749,20 +763,29 @@ fn resolve_inline_cids(html: &str, inline: &[Inline]) -> String {
 /// display attachment list from the decrypted inner MIME. `bodyValues` values carry
 /// the same `isTruncated`/`isEncodingProblem` keys the server returns.
 fn apply(message: &mut Value, blob: &str, decoded: Decoded) {
+    apply_decoded(message, blob, decoded, SHOWN_FIELD, "smime");
+}
+
+/// [`apply`] for a decryption implementation: `field` is where the reader looks for the shown
+/// attachments (`SHOWN_FIELD` of S/MIME or OpenPGP) and `marker` the JSON key that points each
+/// one at its parent blob (`"smime"` or `"pgp"`), for the attachment fetch batch.
+pub(crate) fn apply_decoded(message: &mut Value, blob: &str, decoded: Decoded, field: &str, marker: &str) {
     let Decoded { text, html, attachments, inline } = decoded;
     let mut values = serde_json::Map::new();
     if let Some(text) = text {
-        message["textBody"] = json!([{"partId": "smime-text", "type": "text/plain"}]);
+        let part_id = format!("{marker}-text");
+        message["textBody"] = json!([{"partId": &part_id, "type": "text/plain"}]);
         values.insert(
-            "smime-text".into(),
+            part_id,
             json!({"value": text, "isTruncated": false, "isEncodingProblem": false}),
         );
     }
     if let Some(html) = html {
         let html = resolve_inline_cids(&html, &inline);
-        message["htmlBody"] = json!([{"partId": "smime-html", "type": "text/html"}]);
+        let part_id = format!("{marker}-html");
+        message["htmlBody"] = json!([{"partId": &part_id, "type": "text/html"}]);
         values.insert(
-            "smime-html".into(),
+            part_id,
             json!({"value": html, "isTruncated": false, "isEncodingProblem": false}),
         );
     }
@@ -775,11 +798,11 @@ fn apply(message: &mut Value, blob: &str, decoded: Decoded) {
             .enumerate()
             .map(|(i, a)| {
                 let mut v = json!({"name": a.name, "type": a.mime, "size": a.data.len(), "disposition": "attachment"});
-                v["smime"] = json!({"parent": blob, "index": i});
+                v[marker] = json!({"parent": blob, "index": i});
                 v
             })
             .collect();
-        message[SHOWN_FIELD] = Value::Array(list);
+        message[field] = Value::Array(list);
     }
 }
 

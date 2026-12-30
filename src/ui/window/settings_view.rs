@@ -1366,6 +1366,52 @@ impl Shell {
         cx.request_redraw_all();
     }
 
+    /// Password & sign-in > PGP key: the import form's file picker. The picked path is shown in
+    /// the form's row; nothing is read yet.
+    pub(super) fn settings_pgp_pick(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(path) = crate::automation::pick_files().and_then(|v| v.into_iter().next()) else { return; };
+        let path = path.to_string_lossy().into_owned();
+        {
+            let cache = self.settings_cache();
+            let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            k.sec.pgp_file = path;
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
+    /// Password & sign-in > PGP key > Import: read the chosen key file (and the optional
+    /// passphrase for a protected key) and import it into the system keystore. The file bytes are
+    /// never logged or kept after; the Result is the status line.
+    pub(super) fn settings_pgp_import(&mut self, cx: &mut Cx<'_, Msg>) {
+        let cache = self.settings_cache();
+        let (file_path, pass) = {
+            let k = cache.lock().unwrap_or_else(|e| e.into_inner());
+            (k.sec.pgp_file.trim().to_owned(), k.sec.pgp_pass.clone())
+        };
+        if file_path.is_empty() {
+            self.status = Status::error("Choose the PGP key file.");
+            cx.request_redraw_all();
+            return;
+        }
+        let imported = (|| -> Result<crate::pgp::KeyInfo, String> {
+            let bytes = std::fs::read(&file_path).map_err(|e| format!("Could not read the PGP key file: {e}"))?;
+            let pass = if pass.is_empty() { None } else { Some(pass.as_str()) };
+            crate::pgp::import_key(&bytes, pass)
+        })();
+        match imported {
+            Ok(info) => {
+                let mut k = cache.lock().unwrap_or_else(|e| e.into_inner());
+                k.sec.pgp_form = false;
+                k.sec.pgp_file.clear(); k.sec.pgp_pass.clear();
+                self.status = Status::success(format!("PGP key imported: {}.", info.user));
+            }
+            Err(e) => self.status = Status::error(e),
+        }
+        if let Some(p) = self.settings_page.as_mut() { p.load(); }
+        cx.request_redraw_all();
+    }
+
     /// A notice from the settings store (the status line).
     pub(crate) fn settings_notice(&mut self, cx: &mut Cx<'_, Msg>, text: &str) {
         self.status = text.into();
@@ -1848,6 +1894,12 @@ impl Shell {
                 cx.request_redraw_all();
             }
             "server.sec.smime.import" => self.settings_smime_import(cx),
+            // PGP key: the import form's file picker and its Import (local, no server)
+            "server.sec.pgp.file" => {
+                self.settings_pgp_pick(cx);
+                cx.request_redraw_all();
+            }
+            "server.sec.pgp.import" => self.settings_pgp_import(cx),
             "server.rule.reload" => {
                 self.settings_server_tab.clear();
                 self.settings_server_load();

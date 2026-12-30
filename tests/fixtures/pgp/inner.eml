@@ -1,0 +1,19 @@
+From: Ann Example <ann@example.test>
+To: PGP Fixture <pgp-fixture@example.test>
+Subject: PGP secret plan
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUND_PGP_1"
+
+--BOUND_PGP_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+The secret password is swordfish.
+Second line of the PGP message.
+--BOUND_PGP_1
+Content-Type: application/octet-stream; name="note.bin"
+Content-Disposition: attachment; filename="note.bin"
+Content-Transfer-Encoding: base64
+
+aGVsbG8gUEdQIGF0dGFjaG1lbnQK
+--BOUND_PGP_1--

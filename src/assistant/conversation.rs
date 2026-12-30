@@ -44,7 +44,16 @@ impl Conversation {
 
     pub fn send(&mut self, provider: &Provider, ctx: &Ctx, text: &str,
         open: Option<OpenMessage<'_>>, selection: &str, mut emit: impl FnMut(AnswerEvent)) -> Result<(), ProviderError> {
-        let result = self.send_inner(provider, ctx, text, open, selection, &mut emit).map_err(|mut e| {
+        self.send_with_view(provider, ctx, text, open, selection, &context::ViewContext::default(), &mut emit)
+    }
+
+    /// [`send`](Self::send) with the window's current view (the folder and list on screen), put in
+    /// the user turn so the model knows where "here" and "this folder" are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_with_view(&mut self, provider: &Provider, ctx: &Ctx, text: &str,
+        open: Option<OpenMessage<'_>>, selection: &str, view: &context::ViewContext,
+        mut emit: impl FnMut(AnswerEvent)) -> Result<(), ProviderError> {
+        let result = self.send_inner(provider, ctx, text, open, selection, view, &mut emit).map_err(|mut e| {
             e.message = ctx.settings.redact(&e.message);
             e
         });
@@ -56,8 +65,10 @@ impl Conversation {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send_inner(&mut self, provider: &Provider, ctx: &Ctx, text: &str,
-        open: Option<OpenMessage<'_>>, selection: &str, emit: &mut dyn FnMut(AnswerEvent)) -> Result<(), ProviderError> {
+        open: Option<OpenMessage<'_>>, selection: &str, view: &context::ViewContext,
+        emit: &mut dyn FnMut(AnswerEvent)) -> Result<(), ProviderError> {
         if ctx.signal.is_cancelled() { return Err(ProviderError::aborted()); }
         if !ctx.settings.memory && std::mem::take(&mut self.used_memory) {
             // Assistant replies and Claude's resumable session can echo previously sent notes.
@@ -75,7 +86,7 @@ impl Conversation {
         // Commit sentContext alongside the user history; a canceled context read
         // cannot prevent a later turn from sending the actual message.
         let mut sent = self.sent.clone();
-        let turn = context::build_user_turn(&mut sent, &super::prompts::now_line(), open, &redactor.outgoing_text(selection), text,
+        let turn = context::build_user_turn_with_view(&mut sent, &super::prompts::now_line(), view, open, &redactor.outgoing_text(selection), text,
             |message| {
                 let (body, sources) = tools::load_open_message(ctx, message)?;
                 emit(AnswerEvent::MailContext(sources));

@@ -101,6 +101,7 @@ mod dead_entries_tests;
 mod packaging_tests;
 mod sieve;
 mod smime;
+mod pgp;
 mod templates;
 mod tplflow;
 mod spam;

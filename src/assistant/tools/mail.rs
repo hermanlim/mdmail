@@ -526,7 +526,14 @@ impl Target {
     }
 
     pub(super) fn email_body(&self, ctx: &Ctx, id: &str) -> Result<Value, String> {
-        self.send(ctx, false, || self.client.email_body(id))
+        self.send(ctx, false, || {
+            let mut m = self.client.email_body(id)?;
+            // encrypted mail reads here too (S/MIME and PGP), so the assistant sees the body,
+            // not an empty `smime.p7m`/`encrypted.asc` stub
+            crate::smime::expand_message(&self.client, &mut m);
+            crate::pgp::expand_message(&self.client, &mut m);
+            Ok(m)
+        })
     }
 
 }

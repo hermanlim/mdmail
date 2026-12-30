@@ -193,6 +193,7 @@ fn fetch_in(c: &jmap::Client, id: &str, shared: Option<&String>, want_thread: bo
                 inline_cid_images(c, &mut m);
                 crate::tnef::expand_message(c, &mut m);
                 crate::smime::expand_message(c, &mut m);
+                crate::pgp::expand_message(c, &mut m);
                 // the body is prepared (joined once, sanitised) here, off the UI thread, and cached
                 // with it, so reopening the message skips the sanitisation
                 let prepared = std::sync::Arc::new(crate::prepare_message_body(&m));
@@ -273,6 +274,7 @@ pub fn fetch_plain(c: &jmap::Client, id: &str) -> Result<Arc<Value>, String> {
         // the same graceful fallback (no key / not decryptable leaves the raw
         // "no text, smime.p7m attachment" state) as the HTML reader.
         crate::smime::expand_message(c, &mut m);
+        crate::pgp::expand_message(c, &mut m);
         for_row(Arc::new(m), id, shared)
     })
 }

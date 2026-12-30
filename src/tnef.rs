@@ -259,10 +259,11 @@ fn synthetic(parent: &str, index: usize, a: &Attachment) -> Value {
 pub const SHOWN_FIELD: &str = "_tnefAttachments";
 
 /// The attachments the reader lists for message `m`: the files inside its winmail.dat once it
-/// was expanded, else the files inside a decrypted S/MIME message, else its own.
+/// was expanded, else the files inside a decrypted S/MIME or OpenPGP message, else its own.
 pub fn shown_attachments(m: &Value) -> &Value {
     if m[SHOWN_FIELD].is_array() { return &m[SHOWN_FIELD]; }
     if m[crate::smime::SHOWN_FIELD].is_array() { return &m[crate::smime::SHOWN_FIELD]; }
+    if m[crate::pgp::SHOWN_FIELD].is_array() { return &m[crate::pgp::SHOWN_FIELD]; }
     &m["attachments"]
 }
 
@@ -284,13 +285,17 @@ pub fn fetch(c: &Client, a: &Value) -> Result<Vec<u8>, String> {
 pub struct Batch {
     parents: std::collections::HashMap<String, Result<Vec<Attachment>, String>>,
     smime: crate::smime::Batch,
+    pgp: crate::pgp::Batch,
 }
 
 impl Batch {
     pub fn fetch(&mut self, c: &Client, a: &Value) -> Result<Vec<u8>, String> {
-        // a file inside a decrypted S/MIME message is decrypted from its parent again
+        // a file inside a decrypted S/MIME or OpenPGP message is decrypted from its parent again
         if a.get("smime").is_some() {
             return self.smime.fetch(c, a);
+        }
+        if a.get("pgp").is_some() {
+            return self.pgp.fetch(c, a);
         }
         self.fetch_with(a, |blob| download(c, blob), |a| {
             let name = a["name"].as_str().unwrap_or("attachment");

@@ -44,6 +44,7 @@ fn extra(page: &str) -> &'static [(&'static str, &'static str)] {
             ("Encryption at rest", "encrypt new emails on upload allow spam training before encrypting emails turn on encryption turn off encryption"),
             ("Public keys", "S/MIME PGP public key name add public key delete key use for encryption smime OpenPGP certificate"),
             ("S/MIME key", "smime S/MIME certificate private key import encrypted mail decrypt remove key keychain"),
+            ("PGP key", "pgp OpenPGP secret key import encrypted mail decrypt remove key keychain"),
             // Refresh shows under the list when it can't load; with the list, its row matches by its own text
             ("Masked addresses", "edit copy enable disable delete masked address description save description not available not allowed refresh"),
             ("Create masked address", "new masked address website (optional) domain description (optional)"),
