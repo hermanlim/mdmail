@@ -821,19 +821,40 @@ fn pgp_form_rows(st: &State, out: &mut Vec<SettingRow>) {
     out.push(row("button", "server.sec.pgp.cancel", "", "", "Cancel", false));
 }
 
+/// The one-line summary under a recipient key's name: its kind, at most two addresses
+/// (with a count for the rest), and a short fingerprint to tell same-named keys apart.
+fn recipient_key_desc(k: &crate::secure_send::RecipientKeyInfo) -> String {
+    let mut parts = vec![k.kind.label().to_string()];
+    if !k.emails.is_empty() {
+        let mut addrs = k.emails.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+        if k.emails.len() > 2 { addrs.push_str(&format!(" +{} more", k.emails.len() - 2)); }
+        parts.push(addrs);
+    }
+    if !k.fingerprint.is_empty() {
+        parts.push(format!("fingerprint {}", &k.fingerprint[..k.fingerprint.len().min(12)]));
+    }
+    parts.join(" \u{00b7} ")
+}
+
 /// The recipient public keys used to encrypt outgoing mail: the list kept on this computer
-/// (`src/secure_send.rs`), each with a Remove button, plus the import form.
+/// (`src/secure_send.rs`), one compact row per key (its Remove button opens the shared delete
+/// question), plus the import form.
 fn rkeys_rows(st: &State, out: &mut Vec<SettingRow>) {
-    out.push(row("section", "", "Recipient keys", "Public keys and certificates used to encrypt mail you send. Kept on this computer, never uploaded.", "", false));
     let entries = crate::secure_send::store().entries();
+    let blurb = match entries.len() {
+        0 => "Public keys and certificates used to encrypt mail you send. Kept on this computer, never uploaded.".to_string(),
+        n => format!("{n} key{} on this computer. Used to encrypt mail you send; never uploaded.", if n == 1 { "" } else { "s" }),
+    };
+    out.push(row("section", "", "Recipient keys", &blurb, "", false));
     if entries.is_empty() {
         out.push(row("value", "server.sec.rkeys.status", "Recipient keys", "Import a recipient's PGP public key or S/MIME certificate to encrypt mail to them.", "None imported", false));
     } else {
-        for k in &entries {
-            let kind = k.kind.label();
-            let text = format!("{} · {}", k.label, k.emails.join(", "));
-            out.push(row("value", "", kind, "", &text, false));
-            out.push(row("button", &format!("server.sec.rkeys.remove:{}", k.id), "", "Remove this recipient key.", "Remove\u{2026}", false));
+        let mut keys = entries;
+        keys.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then_with(|| a.fingerprint.cmp(&b.fingerprint)));
+        for k in &keys {
+            let name = if k.label.trim().is_empty() { k.emails.first().cloned().unwrap_or_else(|| k.kind.label().to_string()) } else { k.label.clone() };
+            out.push(row("button", &format!("server.sec.rkeys.remove:{}", k.id), &name,
+                &recipient_key_desc(k), "Remove\u{2026}", false));
         }
     }
     if st.rkeys_form {
@@ -1143,6 +1164,13 @@ pub fn delete_prompt(st: &State, what: &str) -> Option<(&'static str, String, &'
     if let Some(id) = what.strip_prefix("revoke.key:") {
         let c = st.api_keys.iter().find(|c| c.id == id)?;
         return Some((Kind::ApiKey.noun(), name(&c.id, &c.description), "Programs using this key will lose access."));
+    }
+    if let Some(id) = what.strip_prefix("rkeys.remove:") {
+        let k = crate::secure_send::store().entries().into_iter().find(|k| k.id == id)?;
+        let name = if k.label.trim().is_empty() { k.emails.first().cloned().unwrap_or_default() } else { k.label.clone() };
+        let name = if name.trim().is_empty() { format!("{} (fingerprint {})", k.kind.label(), k.fingerprint) } else { format!("{name} ({})", k.kind.label()) };
+        return Some(("recipient key", name,
+            "Mail to its addresses can no longer be encrypted with this key until you import it again."));
     }
     let id = what.strip_prefix("pk.remove:")?;
     let k = st.public_keys.iter().find(|k| k.id == id)?;
@@ -2367,15 +2395,65 @@ mod tests {
         let imported = crate::secure_send::store().import(include_bytes!("../tests/fixtures/pgp/key.asc")).unwrap();
         let r = rows(&st).unwrap();
         let remove_key = format!("server.sec.rkeys.remove:{}", imported[0].id);
-        assert!(r.iter().any(|x| x.key == remove_key), "{r:?}");
-        assert!(r.iter().any(|x| x.text.contains("pgp-fixture@example.test")));
+        let row = r.iter().find(|x| x.key == remove_key).expect("one row per key");
+        assert_eq!(row.kind, "button");
+        assert!(row.label.contains("PGP Fixture"), "{row:?}");
+        assert!(row.desc.contains("PGP") && row.desc.contains("pgp-fixture@example.test"), "{row:?}");
+        assert_eq!(row.text, "Remove\u{2026}");
+        let what = format!("rkeys.remove:{}", imported[0].id);
+        assert!(delete_prompt(&st, &what).is_some(), "removal asks in the shared delete dialog");
         let c = Client::fake("https://mail.example.test", "test", &[], |_| unreachable!("removal makes no request"));
         st.owner = c.state_key();
-        let job = button(&mut st, &format!("rkeys.remove:{}", imported[0].id)).expect("the job");
+        let job = confirmed_button(&mut st, &what).expect("the job");
         let shared: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::server_settings::Cache::default()));
         shared.lock().unwrap().sec = st;
         job(&c, &shared).expect("removed");
         assert!(crate::secure_send::store().entries().is_empty());
+        std::env::remove_var("MDMAIL_RECIPIENT_KEYS");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn recipient_keys_are_one_row_each_sorted_with_summaries() {
+        let _g = crate::secure_send::tests::env_lock();
+        let path = std::env::temp_dir().join(format!("mdmail-rkeys-multi-{}.json", crate::login_store::new_id()));
+        let _ = std::fs::remove_file(&path);
+        std::env::set_var("MDMAIL_RECIPIENT_KEYS", &path);
+        let store = crate::secure_send::store();
+        store.import(include_bytes!("../tests/fixtures/send/smime-cert2.pem")).unwrap();
+        store.import(include_bytes!("../tests/fixtures/pgp/key.asc")).unwrap();
+        store.import(include_bytes!("../tests/fixtures/send/smime-cert.pem")).unwrap();
+        let mut st = page();
+        let r = rows(&st).unwrap();
+        let keys: Vec<_> = r.iter().filter(|x| x.key.starts_with("server.sec.rkeys.remove:")).collect();
+        assert_eq!(keys.len(), 3, "one row per key: {keys:?}");
+        // sorted by the key name, not the import order
+        let names: Vec<_> = keys.iter().map(|x| x.label.as_str()).collect();
+        assert_eq!(names, ["PGP Fixture <pgp-fixture@example.test>", "Second Recipient <second@example.test>", "Send Fixture <send-smime@example.test>"]);
+        assert!(keys[0].desc.contains("PGP") && keys[0].desc.contains("pgp-fixture@example.test"), "{:?}", keys[0]);
+        assert!(keys[1].desc.contains("S/MIME") && keys[1].desc.contains("second@example.test"), "{:?}", keys[1]);
+        assert!(keys.iter().all(|k| k.kind == "button" && k.text == "Remove\u{2026}"));
+        // long address lists are capped with a count
+        let many = crate::secure_send::RecipientKeyInfo {
+            id: "x".into(), kind: crate::secure_send::EncryptMode::Pgp, label: "Many".into(),
+            emails: vec!["a@example.test".into(), "b@example.test".into(), "c@example.test".into(), "d@example.test".into()],
+            fingerprint: "0123456789abcdef".into(),
+        };
+        let d = recipient_key_desc(&many);
+        assert_eq!(d, "PGP \u{00b7} a@example.test, b@example.test +2 more \u{00b7} fingerprint 0123456789ab");
+        let blurb = r.iter().find(|x| x.kind == "section" && x.label == "Recipient keys").map(|x| x.desc.clone()).unwrap_or_default();
+        assert!(blurb.starts_with("3 keys on this computer"), "{blurb}");
+        // removing one leaves the other two
+        let id = crate::secure_send::store().entries().into_iter().find(|k| k.kind == crate::secure_send::EncryptMode::Pgp).unwrap().id;
+        let what = format!("rkeys.remove:{id}");
+        assert!(delete_prompt(&st, &what).is_some());
+        let c = Client::fake("https://mail.example.test", "test", &[], |_| unreachable!("removal makes no request"));
+        st.owner = c.state_key();
+        let job = confirmed_button(&mut st, &what).expect("the job");
+        let shared: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::server_settings::Cache::default()));
+        shared.lock().unwrap().sec = st;
+        job(&c, &shared).expect("removed");
+        assert_eq!(crate::secure_send::store().entries().len(), 2);
         std::env::remove_var("MDMAIL_RECIPIENT_KEYS");
         let _ = std::fs::remove_file(&path);
     }

@@ -196,6 +196,8 @@ impl KeyStore {
         if added.is_empty() {
             return Err("No public key or certificate found in that file.".into());
         }
+        let mut seen = std::collections::HashSet::new();
+        added.retain(|k| seen.insert(k.id.clone()));
         let mut keys = self.read();
         for new in &added {
             keys.retain(|k| k.id != new.id);
@@ -662,5 +664,19 @@ pub(crate) mod tests {
         assert!(inner.contains(&crate::mdn::base64_body("hello smime")), "{inner}");
         std::env::remove_var("MDMAIL_RECIPIENT_KEYS");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn imports_several_certificates_from_one_file() {
+        let (_path, store) = temp_store("multi");
+        let mut both = include_bytes!("../tests/fixtures/send/smime-cert.pem").to_vec();
+        both.extend_from_slice(b"\n");
+        both.extend_from_slice(include_bytes!("../tests/fixtures/send/smime-cert2.pem"));
+        let added = store.import(&both).unwrap();
+        assert_eq!(added.len(), 2);
+        let all: Vec<String> = added.iter().flat_map(|k| k.emails.clone()).collect();
+        assert_eq!(all, ["send-smime@example.test", "second@example.test"]);
+        assert_eq!(store.entries().len(), 2);
+        let _ = std::fs::remove_file(_path);
     }
 }
