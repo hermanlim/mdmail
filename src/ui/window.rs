@@ -6486,6 +6486,8 @@ impl App for Shell {
     }
 
     fn event(&mut self, cx: &mut Cx<'_, Msg>, event: Event) {
+        // macOS treats Control-click as the right click: open the same context menus
+        let event = mac_control_click(event, cx.mods(), cfg!(target_os = "macos"));
         // the one entry every input passes, before any handler can take it (chords, the palette,
         // popups, menus, fields): a press, a wheel, a key or typed text anywhere is a newer gesture
         // than an earlier press in a card's text (`gesture_input`); a press in a card's text, or a
@@ -8914,6 +8916,31 @@ fn window_hwnd(w: &winit::window::Window) -> Option<isize> {
 fn menu_owns_release(editing: bool, pressed: &mut bool) -> bool {
     let fresh = std::mem::take(pressed);
     !editing || fresh
+}
+
+/// On macOS a Control-click is the system's secondary click: a left press with Control held is
+/// turned into the right-button press so the same context menus open everywhere they do for a
+/// right click. Elsewhere nothing changes (`mods.control` is false there anyway).
+fn mac_control_click(event: Event, mods: Mods, mac: bool) -> Event {
+    if mac && mods.control {
+        if let Event::Press { x, y, button: Button::Left, clicks } = event {
+            return Event::Press { x, y, button: Button::Right, clicks };
+        }
+    }
+    event
+}
+
+#[test]
+fn mac_control_click_opens_the_context_menu_as_a_right_press() {
+    let press = |button| Event::Press { x: 12.0, y: 34.0, button, clicks: 1 };
+    let control = Mods { control: true, ..Mods::default() };
+    assert!(matches!(mac_control_click(press(Button::Left), control, true), Event::Press { button: Button::Right, x: 12.0, y: 34.0, clicks: 1 }));
+    // no Control, or no other platform: a plain left press stays one
+    assert!(matches!(mac_control_click(press(Button::Left), Mods::default(), true), Event::Press { button: Button::Left, .. }));
+    assert!(matches!(mac_control_click(press(Button::Left), control, false), Event::Press { button: Button::Left, .. }));
+    // a Control right click or release is left alone
+    assert!(matches!(mac_control_click(press(Button::Right), control, true), Event::Press { button: Button::Right, .. }));
+    assert!(matches!(mac_control_click(Event::Release { x: 1.0, y: 2.0, button: Button::Left }, control, true), Event::Release { button: Button::Left, .. }));
 }
 
 #[test]
