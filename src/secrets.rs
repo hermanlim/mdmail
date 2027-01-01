@@ -5,7 +5,8 @@
 //! * Windows: a generic credential written with `CRED_PERSIST_LOCAL_MACHINE` (C# port ADR 0008:
 //!   refresh tokens must not roam with the Windows profile; the `keyring` crate can only write
 //!   `CRED_PERSIST_ENTERPRISE`), the value as UTF-8. Linux: Secret Service through `keyring`.
-//!   macOS: generic passwords in the user's Keychain through `keyring`.
+//!   macOS: one generic password in the user's Keychain holding all the profile's secrets as a
+//!   JSON object, so one Keychain prompt covers them all at launch.
 //! * Upgrade from 0.1.0, which wrote `session.Barbican` and friends (service `Barbican`, user
 //!   `<name>`) through `keyring`: the default profile adopts such an entry the first time it is
 //!   read (copy, read back, then remove the old one). Other profiles never look at the old names.
@@ -224,6 +225,47 @@ mod os {
     use super::ReadError;
     use security_framework::item::{ItemClass, ItemSearchOptions};
     use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    const SERVICE: &str = "mdmail";
+    /// macOS holds every mdmail secret in one Keychain item (a JSON object keyed by target),
+    /// so the Keychain asks once at launch instead of once per secret. Older per-secret items
+    /// (service `mdmail`, account = target) are moved into the vault the first time each is read.
+    const VAULT: &str = "vault";
+
+    enum State { Loaded(HashMap<String, String>), Failed }
+    static VAULT_STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    fn load_map() -> Result<HashMap<String, String>, ReadError> {
+        let mut guard = VAULT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = &*guard {
+            return match state {
+                State::Loaded(map) => Ok(map.clone()),
+                State::Failed => Err(ReadError),
+            };
+        }
+        let map = match super::keyring_read(SERVICE, VAULT) {
+            Ok(Some(text)) => serde_json::from_str::<HashMap<String, String>>(&text).map_err(|_| ReadError)?,
+            Ok(None) => HashMap::new(),
+            Err(e) => {
+                *guard = Some(State::Failed);
+                return Err(e);
+            }
+        };
+        *guard = Some(State::Loaded(map.clone()));
+        Ok(map)
+    }
+
+    fn store_map(map: &HashMap<String, String>) -> bool {
+        let Ok(text) = serde_json::to_string(map) else { return false; };
+        let saved = keyring::Entry::new(SERVICE, VAULT).and_then(|entry| entry.set_password(&text)).is_ok();
+        if saved {
+            let mut guard = VAULT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(State::Loaded(map.clone()));
+        }
+        saved
+    }
 
     fn listed(service: &str, account: &str) -> bool {
         let Ok(keychain) = SecKeychain::default_for_domain(SecPreferencesDomain::User) else { return false; };
@@ -238,14 +280,37 @@ mod os {
             .is_ok_and(|items| !items.is_empty())
     }
 
-    pub fn contains(target: &str) -> bool { listed("mdmail", target) }
+    pub fn contains(target: &str) -> bool {
+        load_map().map_or(false, |map| map.contains_key(target)) || listed(SERVICE, target)
+    }
     pub fn contains_legacy(name: &str) -> bool { listed("Barbican", name) }
-    pub fn read(target: &str) -> Result<Option<String>, ReadError> { super::keyring_read("mdmail", target) }
+    pub fn read(target: &str) -> Result<Option<String>, ReadError> {
+        let mut map = load_map()?;
+        if let Some(value) = map.get(target) { return Ok(Some(value.clone())); }
+        if target == VAULT { return Ok(None); }
+        // move an older per-secret Keychain item into the vault (one last prompt for it)
+        match super::keyring_read(SERVICE, target) {
+            Ok(Some(value)) => {
+                map.insert(target.to_owned(), value.clone());
+                let _ = store_map(&map);
+                Ok(Some(value))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     pub fn write(target: &str, value: &str) -> bool {
-        keyring::Entry::new("mdmail", target).and_then(|entry| entry.set_password(value)).is_ok()
+        let Ok(mut map) = load_map() else { return false; };
+        if target == VAULT { return false; }
+        map.insert(target.to_owned(), value.to_owned());
+        store_map(&map)
     }
     pub fn remove(target: &str) {
-        if let Ok(entry) = keyring::Entry::new("mdmail", target) { let _ = entry.delete_credential(); }
+        if target == VAULT { return; }
+        if let Ok(mut map) = load_map() {
+            if map.remove(target).is_some() { let _ = store_map(&map); }
+        }
+        if let Ok(entry) = keyring::Entry::new(SERVICE, target) { let _ = entry.delete_credential(); }
     }
 }
 

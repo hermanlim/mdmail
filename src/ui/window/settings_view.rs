@@ -166,7 +166,7 @@ fn removed_draft_rows() -> Vec<crate::ui_types::SettingRow> {
     rows
 }
 
-fn managed_pictures(accounts: &[Account]) -> std::collections::HashMap<String, Option<crate::avatars::Pic>> {
+pub(super) fn managed_pictures(accounts: &[Account]) -> std::collections::HashMap<String, Option<crate::avatars::Pic>> {
     accounts.iter().enumerate().map(|(i, a)| (format!("accounts.remove.{i}"), crate::avatars::account_picture(&super::account_picture_key(a)))).collect()
 }
 
@@ -1317,14 +1317,15 @@ impl Shell {
         let Some(path) = crate::automation::pick_filtered_files("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"])
             .and_then(|v| v.into_iter().next()) else { return; };
         let key = super::account_picture_key(&account);
-        let result = std::fs::read(&path).map_err(|e| format!("Could not read that picture: {e}"))
-            .and_then(|bytes| crate::avatars::set_account_avatar(&key, &bytes));
-        self.status = match result {
-            Ok(()) => Status::success("Account picture updated."),
-            Err(e) => Status::error(e),
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.status = Status::error(format!("Could not read that picture: {e}"));
+                cx.request_redraw_all();
+                return;
+            }
         };
-        if let Some(page) = self.settings_page.as_mut() { page.managed_pictures = managed_pictures(&self.accounts); }
-        cx.request_redraw_all();
+        self.open_avatar_crop(cx, key, account.name.clone(), &bytes);
     }
 
     pub(super) fn settings_account_avatar_remove(&mut self, cx: &mut Cx<'_, Msg>) {

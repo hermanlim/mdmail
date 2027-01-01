@@ -1381,6 +1381,72 @@ pub fn remove_account_avatar(key: &str) -> bool {
     removed
 }
 
+/// A decoded account-picture original for the crop editor: the image pixels (scaled down to
+/// at most 1600 px on the long side) and the square-crop maths around them.
+#[derive(Clone)]
+pub struct CropSource { img: Raster }
+
+pub const CROP_ZOOM_MIN: f32 = 1.0;
+pub const CROP_ZOOM_MAX: f32 = 6.0;
+
+impl CropSource {
+    pub fn decode(bytes: &[u8]) -> Result<CropSource, String> {
+        if bytes.len() > 8 * 1024 * 1024 { return Err("The picture is larger than 8 MB.".into()); }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(2048);
+        limits.max_image_height = Some(2048);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        let img = crate::picture::decode(bytes, limits).map_err(|_| "That file is not a picture mdmail can read.".to_string())?;
+        let (w, h) = (img.width(), img.height());
+        if w <= 2 || h <= 2 { return Err("That picture is too small to use.".into()); }
+        let img = if w > 1600 || h > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Triangle) } else { img };
+        Ok(CropSource { img: std::sync::Arc::new(img.to_rgba8()) })
+    }
+
+    pub fn width(&self) -> f32 { self.img.width() as f32 }
+    pub fn height(&self) -> f32 { self.img.height() as f32 }
+
+    /// The side of the square crop in source pixels at `zoom`: at 1 it is the shorter side
+    /// (the avatar is filled edge to edge), and zooming in shrinks the square.
+    pub fn side(&self, zoom: f32) -> f32 {
+        let z = if zoom.is_finite() { zoom.clamp(CROP_ZOOM_MIN, CROP_ZOOM_MAX) } else { CROP_ZOOM_MIN };
+        self.width().min(self.height()) / z
+    }
+
+    /// Keep the crop square inside the picture; a centre outside the allowed range is moved in.
+    pub fn clamp_center(&self, zoom: f32, cx: f32, cy: f32) -> (f32, f32) {
+        let half = self.side(zoom) / 2.0;
+        let cx = if cx.is_finite() { cx } else { self.width() / 2.0 };
+        let cy = if cy.is_finite() { cy } else { self.height() / 2.0 };
+        (cx.clamp(half, self.width() - half), cy.clamp(half, self.height() - half))
+    }
+
+    /// Render the crop square at `out` x `out` pixels. The square is always fully inside the
+    /// picture, so the result has no blank edges.
+    pub fn render(&self, zoom: f32, cx: f32, cy: f32, out: u32) -> Raster {
+        let side = self.side(zoom);
+        let (cx, cy) = self.clamp_center(zoom, cx, cy);
+        let x0 = (cx - side / 2.0).clamp(0.0, (self.width() - side).max(0.0));
+        let y0 = (cy - side / 2.0).clamp(0.0, (self.height() - side).max(0.0));
+        let s = side.round().max(1.0) as u32;
+        let s = s.min(self.img.width()).min(self.img.height());
+        let x0 = (x0.round() as u32).min(self.img.width().saturating_sub(s));
+        let y0 = (y0.round() as u32).min(self.img.height().saturating_sub(s));
+        let crop = image::imageops::crop_imm(&*self.img, x0, y0, s, s).to_image();
+        let t = image::imageops::resize(&crop, out.max(1), out.max(1), image::imageops::FilterType::Triangle);
+        std::sync::Arc::new(t)
+    }
+
+    /// The cropped avatar as PNG bytes (64 x 64, the size avatars are kept at).
+    pub fn png(&self, zoom: f32, cx: f32, cy: f32) -> Result<Vec<u8>, String> {
+        let r = self.render(zoom, cx, cy, EDGE);
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8((*r).clone()).write_to(&mut buf, image::ImageFormat::Png)
+            .map_err(|e| format!("Could not save the picture: {e}"))?;
+        Ok(buf.into_inner())
+    }
+}
+
 /// Decode an icon or photo and fit it in a square (an icon of 1-2 px is the "no icon" answer).
 pub fn raster(bytes: &[u8]) -> Option<Raster> {
     let reader = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok();
@@ -2504,5 +2570,31 @@ mod tests {
         assert!(matches!(fetch_with(&root, &scope, key, gen, false, now + Duration::from_secs(3600), &|| true, || panic!("cache hit")), FetchAnswer::Fresh { pic: Some(_), .. }));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), touched, "second read within 24h must not touch");
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    #[test]
+    fn crop_square_stays_inside_the_picture_and_zooms_in() {
+        let img = image::RgbaImage::from_fn(200, 100, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let src = CropSource { img: std::sync::Arc::new(img) };
+        assert_eq!(src.side(1.0), 100.0, "zoom 1 fills the square with the shorter side");
+        assert_eq!(src.side(2.0), 50.0);
+        // landscape at zoom 1: x can pan, y is fixed to the middle
+        assert_eq!(src.clamp_center(1.0, 0.0, 999.0), (50.0, 50.0));
+        // zoomed in 2x: the square may go nearer either edge on both axes
+        assert_eq!(src.clamp_center(2.0, 0.0, 999.0), (25.0, 75.0));
+        // a rendered crop is the asked size and fully opaque (no blank edges)
+        let r = src.render(2.0, 100.0, 50.0, 32);
+        assert_eq!((r.width(), r.height()), (32, 32));
+        assert!(r.as_raw().chunks_exact(4).all(|p| p[3] == 255));
+        // out-of-range zoom and NaN are handled
+        assert!((src.side(0.0) - 100.0).abs() < 0.001);
+        assert!((src.side(f32::NAN) - 100.0).abs() < 0.001);
+        assert_eq!(src.clamp_center(1.0, f32::NAN, f32::NAN), (100.0, 50.0));
     }
 }

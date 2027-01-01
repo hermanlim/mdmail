@@ -13,6 +13,7 @@ mod assistant_panel;
 mod compose_win;
 mod composing;
 mod dock;
+mod avatar_crop;
 pub(super) mod file_drop;
 mod contacts_view;
 mod admin_view;
@@ -361,6 +362,8 @@ pub struct Shell {
     /// The message list, the reader and how they are placed (Settings > Reading pane:
     /// right, or off, where an opened message takes the list's place until Back).
     mlist: MessageList,
+    /// Settings > Account > Account picture's crop editor, while it is open.
+    crop: Option<avatar_crop::AvatarCrop>,
     reader: Reader,
     pane_off: bool,
     responsive: layout::Responsive,
@@ -757,6 +760,7 @@ impl Shell {
             tips: tips::Tips::default(),
             dock: dock::Dock::default(),
             mlist,
+            crop: None,
             reader: Reader::new(),
             pane_off: settings::mail_layout_pref() == "focus",
             responsive: layout::Responsive::default(),
@@ -1247,6 +1251,7 @@ impl Shell {
         p.text_center(Face::Semibold, tk::TEXT_DIALOG_TITLE, Rect::new(card.x + 16.0, card.y + 20.0, card.w - 32.0, 36.0), self.status.text(), pal.text);
         let (w, h) = cx.size();
         self.draw_file_drop_refusal(p, w, h);
+        if self.crop.is_some() { self.draw_avatar_crop(p, Rect::new(0.0, 0.0, w, h)); }
         self.capture_shots(cx, p, damage, w, h);
     }
 
@@ -6519,6 +6524,11 @@ impl App for Shell {
     fn event(&mut self, cx: &mut Cx<'_, Msg>, event: Event) {
         // macOS treats Control-click as the right click: open the same context menus
         let event = mac_control_click(event, cx.mods(), cfg!(target_os = "macos"));
+        // the account-picture crop editor owns every event while it is open
+        if self.crop.is_some() {
+            self.avatar_crop_event(cx, &event);
+            return;
+        }
         // the one entry every input passes, before any handler can take it (chords, the palette,
         // popups, menus, fields): a press, a wheel, a key or typed text anywhere is a newer gesture
         // than an earlier press in a card's text (`gesture_input`); a press in a card's text, or a
