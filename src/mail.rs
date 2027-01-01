@@ -3169,8 +3169,9 @@ pub fn apply_local_scoped(ids: &[String], action: &str, folder: &str, open: &str
     let (mut close_reader, mut open_next) = (false, None);
     if removed {
         if ids.iter().any(|i| i == open) && (!tag_move || !has_email(open)) {
-            // returnToListAfterAction off: open the next message (Bulwark), else go back to the list
-            if !crate::settings::bool_pref("returnToListAfterAction", true) { open_next = next_snapshot; }
+            // open the next message; Delete always moves on to the next message in the folder
+            // (even with returnToListAfterAction on), so the reader never sits empty mid-folder
+            if action == "delete" || !crate::settings::bool_pref("returnToListAfterAction", true) { open_next = next_snapshot; }
             close_reader = true;
         }
     }

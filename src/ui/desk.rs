@@ -8,7 +8,7 @@ use crate::reminders::{self, Due, Runner};
 use crate::{desktop, icon, notify};
 use mdshared_text::image::Image;
 use mdshared_ui::menu::Item;
-use mdshared_ui::tray::{Event, Identity, Tray};
+use mdshared_ui::tray::{Event, Tray};
 use std::time::{Duration, Instant};
 
 pub const OPEN: u32 = 1;
@@ -173,20 +173,10 @@ impl Desk {
         if len > LOG_MAX { self.log.drain(..len - LOG_MAX); }
     }
 
-    /// Puts the icon in the tray. `wake` is called on a system thread when an event waits.
-    /// A desktop without a tray only logs it: closing the window then quits.
-    pub fn start(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        if self.inert { self.note("tray: inert (automation)"); return; }
-        let Some(img) = image(0) else { return };
-        match Tray::new_within(&Identity { name: "mdmail", id: "mdmail" }, &img, wake, TRAY_WAIT) {
-            Ok(mut t) => {
-                if let Err(e) = t.set_template_icon(&template_images(false)) { self.note(format!("tray template: {e}")); }
-                if let Err(e) = t.set_menu(&menu()) { self.note(format!("tray menu: {e}")); }
-                self.tray = Some(t);
-                self.count = None;
-            }
-            Err(e) => { eprintln!("no tray icon: {e}"); self.note(format!("tray: {e}")); }
-        }
+    /// macOS: mdmail puts no icon in the menu bar; the window and the Dock are the way back,
+    /// and closing the window quits. (Automation also stays inert.)
+    pub fn start(&mut self, _wake: impl Fn() + Send + Sync + 'static) {
+        self.note(if self.inert { "tray: inert (automation)" } else { "tray: off (macOS menu bar left to mdmail's menus)" });
     }
 
     /// Whether there is a tray icon to come back from (automation: as if there were).
