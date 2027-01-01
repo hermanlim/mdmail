@@ -197,15 +197,12 @@ impl Shell {
         if let Some(c) = f.search.and_then(|r| self.search.clear_rect(r)).filter(|c| c.contains(x, y)) {
             return over("search-clear".into(), "Clear the search".into(), c);
         }
-        if f.rail.contains(x, y) {
+        if let Some((i, r)) = self.rail_items(cx, &f).into_iter().find(|(_, r)| r.contains(x, y)) {
             let unread = self.accounts.get(self.active).map(|a| a.unread).unwrap_or(0);
-            return self.rail_items(f.rail).into_iter().find(|(_, r)| r.contains(x, y))
-                .and_then(|(i, r)| {
-                    let text = if i == RailItem::Mail && self.compact_composer(f.title.w) {
-                        "Open the mail folder list".into()
-                    } else { tip::rail(i, unread) };
-                    over(format!("{BESIDE}rail:{i:?}"), text, r)
-                });
+            let text = if i == RailItem::Mail && self.compact_composer(f.title.w) {
+                "Open the mail folder list".into()
+            } else { tip::rail(i, unread) };
+            return over(format!("{BESIDE}rail:{i:?}"), text, r);
         }
         if let Some(Target::ToastClose(k)) = self.toast_at(x, y) {
             return self.toasts_close_rect(k).and_then(|r| over(format!("toast:{k}"), "Dismiss".into(), r));

@@ -39,6 +39,7 @@ pub const I_A11Y: &str = "M12 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M5 8l7 2 7-2 M12 10
 pub const I_FILE: &str = "M14 2H6v20h12V8z M14 2v6h6";
 pub const I_CLOCK: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2";
 pub const I_TODAY: &str = "M3 4h18v18H3z M16 2v4 M8 2v4 M3 10h18 M10 15h4";
+pub const I_RAIL: &str = "M3 4h18v16H3z M9 4v16";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cmd {
@@ -173,6 +174,9 @@ pub fn commands(x: &Ctx) -> Vec<Cmd> {
     let mut all = cmd("search-everything", act, I_SEARCH, "Search everything", "");
     all.keywords = vec!["Contacts".into(), "Calendar".into(), "Files".into()];
     v.push(all);
+    v.push(cmd("rail:left", act, I_RAIL, "Icon rail: left column", ""));
+    v.push(cmd("rail:top", act, I_RAIL, "Icon rail: in the title bar", ""));
+    v.push(cmd("rail:hidden", act, I_RAIL, "Icon rail: hidden", ""));
     v.push(cmd("theme", act, if x.dark { I_SUN } else { I_MOON }, if x.dark { "Switch to light theme" } else { "Switch to dark theme" }, ""));
     v.push(cmd("shortcuts", act, I_KEYS, "Show keyboard shortcuts", &k("?")));
     let mut a11y = cmd("a11y", "Accessibility", I_A11Y, "Open the accessibility options", "Alt + Shift + A");

@@ -451,6 +451,9 @@ void mdmail_macos_install_menu(void) {
         menuSeparator(view);
         menuCommandItem(view, @"Show/Hide Sidebar", @"fold", @"", 0, target);
         menuCommandItem(view, @"Show/Hide Assistant", @"assistant", @"", 0, target);
+        menuCommandItem(view, @"Icon Rail in Left Column", @"rail:left", @"", 0, target);
+        menuCommandItem(view, @"Icon Rail in Title Bar", @"rail:top", @"", 0, target);
+        menuCommandItem(view, @"Hide Icon Rail", @"rail:hidden", @"", 0, target);
         menuSeparator(view);
         menuCommandItem(view, @"Search", @"search", @"f", 0, target);
         menuCommandItem(view, @"Search Filters", @"search-filters", @"f", NSEventModifierFlagShift, target);

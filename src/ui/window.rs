@@ -74,7 +74,7 @@ pub(crate) fn restore_conversation_for_test(client: &Arc<jmap::Client>, plan: cr
 }
 use super::folder_tree::{FolderTree, Key};
 use super::ctxtarget;
-use super::layout::{self, Frame, RailItem};
+use super::layout::{self, Frame, RailItem, RailMode};
 use super::list::{self as mlist, Hit, MessageList};
 use super::popup::{self, Popups};
 use super::metrics::{dark_from, Colours, Metrics};
@@ -836,10 +836,17 @@ impl Shell {
     fn base_frame(&self, cx: &Cx<'_, Msg>) -> Frame {
         let (w, h) = layout::client_size(cx);
         #[cfg(target_os = "macos")]
-        let metrics = Metrics { mark_w: self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset), ..self.m };
+        let metrics = self.layout_metrics(Metrics { mark_w: self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset), ..self.m });
         #[cfg(not(target_os = "macos"))]
-        let metrics = self.m;
+        let metrics = self.layout_metrics(self.m);
         self.layout_frame(w, h, &metrics)
+    }
+
+    /// The metrics the frame and splitter geometry use: while the app-switcher rail is not in
+    /// the left column its width is zero, so the sidebar and content start at the window's edge.
+    fn layout_metrics(&self, mut m: Metrics) -> Metrics {
+        if self.saved.rail != RailMode::Left { m.rail_w = 0.0; }
+        m
     }
 
     fn layout_frame(&self, w: f32, h: f32, metrics: &Metrics) -> Frame {
@@ -3299,6 +3306,20 @@ impl Shell {
         cx.request_redraw_all();
     }
 
+    /// Show the app-switcher rail in the left column, horizontally in the title row right of
+    /// the search field, or not at all (View menu, or the palette). Remembered in shell.json
+    /// with the other layout state; anything but Left takes no width from the left column.
+    pub(super) fn set_rail_mode(&mut self, cx: &mut Cx<'_, Msg>, mode: RailMode) {
+        if self.saved.rail == mode { return; }
+        self.saved.rail = mode;
+        if mode != RailMode::Left && matches!(self.focus.focused(), Some(Fid::Rail(_))) {
+            self.focus.focus(if self.list_shown() { Fid::List } else { Fid::Reader });
+        }
+        self.save_layout(cx);
+        self.hover = None;
+        cx.request_redraw_all();
+    }
+
     // ---------------- hits ----------------
 
     fn target(&self, cx: &Cx<'_, Msg>, x: f32, y: f32) -> Option<Target> {
@@ -3310,6 +3331,10 @@ impl Shell {
         }
         // the search field's hit comes before the title row's, which takes the rest of the row
         if f.search.is_some_and(|r| r.contains(x, y)) { return Some(Target::Search); }
+        // a rail moved into the title row sits right of the search field, over the title drag area
+        if !self.signed_out() && self.saved.rail == RailMode::Top {
+            if let Some((it, _)) = self.rail_items(cx, &f).into_iter().find(|(_, r)| r.contains(x, y)) { return Some(Target::Rail(it)); }
+        }
         if f.title.contains(x, y) { return Some(Target::Title); }
         if let Some(t) = self.painted_overlay_target(x, y, self.transfer_pointer_rects(cx)) { return Some(t); }
         // the mail view's own buttons: only while that view is what is drawn
@@ -3321,7 +3346,7 @@ impl Shell {
         if mail && !pane && self.list_shown() && self.empty_btn.is_some_and(|r| r.contains(x, y)) { return Some(Target::EmptyAction); }
         // signed out: the form is all there is under the title row
         if self.signed_out() { return self.signin.part_at(x, y).map(Target::Sign); }
-        if f.side.w > 0.0 && !self.auto_sidebar() && self.side.hit(layout::body(w, cx.size().1, &self.m), Axis::Horizontal, x, y) { return Some(Target::SideGrip); }
+        if f.side.w > 0.0 && !self.auto_sidebar() && self.side.hit(layout::body(w, cx.size().1, &self.layout_metrics(self.m)), Axis::Horizontal, x, y) { return Some(Target::SideGrip); }
         if mail && !pane && !self.list_only() && self.list.hit(f.mail_area(), Axis::Horizontal, x, y) { return Some(Target::ListGrip); }
         if let Some(bar) = self.reader_drawer_bar(&f).filter(|bar| !pane && bar.contains(x, y)) {
             if rp::assistant_drawer_rect(bar).contains(x, y) { return Some(Target::AssistantDrawer); }
@@ -3348,8 +3373,8 @@ impl Shell {
                 }
             }
         }
-        if f.rail.contains(x, y) {
-            return self.rail_items(f.rail).into_iter().find(|(_, r)| r.contains(x, y)).map(|(i, _)| Target::Rail(i));
+        if f.rail.w > 0.0 && f.rail.contains(x, y) {
+            return self.rail_items(cx, &f).into_iter().find(|(_, r)| r.contains(x, y)).map(|(i, _)| Target::Rail(i));
         }
         if f.side.contains(x, y) && self.has_folders() {
             if self.folded() {
@@ -3408,7 +3433,7 @@ impl Shell {
             // nothing on them changes with the pointer
             Target::Title | Target::Search => Rect::default(),
             Target::Caption(b) => layout::caption(w, match b { WinButton::Close => 0, WinButton::Max => 1, _ => 2 }),
-            Target::Rail(i) => self.rail_items(f.rail).into_iter().find(|(x, _)| *x == i)?.1,
+            Target::Rail(i) => self.rail_items(cx, &f).into_iter().find(|(x, _)| *x == i)?.1,
             Target::Head if !self.folded() => side.head,
             Target::Compose => if self.folded() { strip.compose } else { side.compose },
             Target::Fold => if self.folded() { strip.unfold } else { side.fold },
@@ -3800,12 +3825,13 @@ impl Shell {
             Target::Caption(WinButton::Max) => cx.toggle_maximize(),
             Target::Caption(WinButton::Min) => { self.rx.cards.clear_read_visibility(); cx.minimize(); }
             Target::Rail(RailItem::Account) => {
-                let r = self.rail_items(self.frame(cx).rail).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r);
+                let f = self.frame(cx);
+                let r = self.rail_items(cx, &f).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r);
                 if let Some(r) = r { self.open_menu(r, cx.size().1, cx.high_contrast()); }
             }
             Target::Rail(RailItem::Mail) if self.compact_composer(self.frame(cx).title.w) => {
                 let frame = self.frame(cx);
-                if let Some((_, r)) = self.rail_items(frame.rail).into_iter().find(|(item, _)| *item == RailItem::Mail) {
+                if let Some((_, r)) = self.rail_items(cx, &frame).into_iter().find(|(item, _)| *item == RailItem::Mail) {
                     self.open_folder_menu(cx, Rect::new(r.right(), r.y, 0.0, 0.0));
                 }
             }
@@ -5200,14 +5226,16 @@ impl Shell {
             },
             // where the rail's account avatar is drawn ("X Y", its centre), for a real click on it
             "menu" if rest == "rail-at" => {
-                let r = self.rail_items(self.frame(cx).rail).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r).unwrap_or_default();
+                let f = self.frame(cx);
+                let r = self.rail_items(cx, &f).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r).unwrap_or_default();
                 format!("{} {}", r.cx(), r.cy())
             }
             "menu" => {
+                let f = self.frame(cx);
                 let r = if self.folded() || !self.show_head || rest == "rail" {
-                    self.rail_items(self.frame(cx).rail).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r).unwrap_or_default()
+                    self.rail_items(cx, &f).into_iter().find(|(i, _)| *i == RailItem::Account).map(|(_, r)| r).unwrap_or_default()
                 } else {
-                    self.side_parts(self.frame(cx).side).head
+                    self.side_parts(f.side).head
                 };
                 self.open_menu(r, cx.size().1, cx.high_contrast());
                 cx.request_redraw_all();
@@ -5547,7 +5575,7 @@ impl Shell {
     fn focus_rect(&self, cx: &Cx<'_, Msg>, id: Fid) -> Option<Rect> {
         let f = self.frame(cx);
         match id {
-            Fid::Rail(i) => self.rail_items(f.rail).into_iter().find(|(x, _)| *x == i).map(|(_, r)| r),
+            Fid::Rail(i) => self.rail_items(cx, &f).into_iter().find(|(x, _)| *x == i).map(|(_, r)| r),
             Fid::Head => Some(self.side_parts(f.side).head),
             Fid::Comp(p) => self.composer.as_ref().and_then(|k| k.rect(p)),
             Fid::Compose if self.folded() => Some(layout::strip_parts(f.side, &self.m).compose),
@@ -5704,22 +5732,47 @@ impl Shell {
         mlist::draw_tile(p, &self.col, r, name, &initials(name));
     }
 
-    fn rail_items(&self, rail: Rect) -> Vec<(RailItem, Rect)> {
-        layout::rail_items(rail, &self.m, self.admin_on(), self.assistant_rail_on())
+    fn rail_items(&self, cx: &Cx<'_, Msg>, f: &Frame) -> Vec<(RailItem, Rect)> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+        match self.saved.rail {
+            RailMode::Left => layout::rail_items(f.rail, &self.m, self.admin_on(), self.assistant_rail_on()),
+            RailMode::Top => {
+                #[allow(unused_mut)]
+                let mut m = self.m;
+                #[cfg(target_os = "macos")]
+                { m.mark_w = self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset); }
+                layout::title_rail_items(f.title, f.search, &m, self.admin_on(), self.assistant_rail_on())
+            }
+            RailMode::Hidden => Vec::new(),
+        }
     }
 
-    fn draw_rail(&mut self, p: &mut Painter, f: &Frame) {
+    fn draw_rail(&mut self, cx: &Cx<'_, Msg>, p: &mut Painter, f: &Frame) {
+        p.fill(f.rail, self.col.pal.title);
+        let items = self.rail_items(cx, f);
+        self.draw_rail_buttons(p, f, items, false);
+    }
+
+    /// The rail's icons in the title row when the rail is moved there (no background: the title
+    /// row's own fill is under them).
+    fn draw_title_rail(&mut self, cx: &Cx<'_, Msg>, p: &mut Painter, f: &Frame) {
+        let items = self.rail_items(cx, f);
+        self.draw_rail_buttons(p, f, items, true);
+    }
+
+    fn draw_rail_buttons(&mut self, p: &mut Painter, f: &Frame, items: Vec<(RailItem, Rect)>, horizontal: bool) {
         let pal = self.col.pal;
         let m = self.m;
-        p.fill(f.rail, pal.title);
         let inbox_unread = self.accounts.get(self.active).map(|a| a.unread).unwrap_or(0);
-        for (it, r) in self.rail_items(f.rail) {
+        for (it, r) in items {
             let t = Target::Rail(it);
             if it == RailItem::Account {
                 self.button_fill(p, r, t, false);
                 let name = self.accounts.get(self.active).map(|a| a.name.clone()).unwrap_or_default();
-                let a = Rect::new(r.cx() - m.rail_avatar / 2.0, r.cy() - m.rail_avatar / 2.0, m.rail_avatar, m.rail_avatar);
-                if name.is_empty() { p.icon(it.icon(), m.rail_icon, r.cx(), r.cy(), pal.text); } else { self.avatar(p, a, &name); }
+                let av = m.rail_avatar.min(r.w - 4.0).max(16.0);
+                let a = Rect::new(r.cx() - av / 2.0, r.cy() - av / 2.0, av, av);
+                if name.is_empty() { p.icon(it.icon(), m.rail_icon.min(r.w - 6.0).max(12.0), r.cx(), r.cy(), pal.text); } else { self.avatar(p, a, &name); }
                 continue;
             }
             let on = it == self.view && (it.is_view() || it == RailItem::Settings)
@@ -5727,14 +5780,21 @@ impl Shell {
             // the kit's .rail-btn: the hover fill, none for a press (`.rail-btn:hover` only)
             if on { self.button_fill(p, r, t, true); } else { kit::nav_fill(p, &pal, target_key(t), r, self.m.radius, self.hover == Some(t)); }
             if on {
-                // the kit's .rail-btn.on::before: inside the button's left edge, 12 from its ends
-                p.rbox(Rect::new(r.x, r.y + 12.0, m.mark_bar_w, r.h - 24.0), tk::RADIUS_BAR, pal.accent);
+                // the kit's .rail-btn.on::before: inside the button's left edge, 12 from its ends;
+                // in the title row a short bar under the icon instead
+                let bar = if horizontal {
+                    Rect::new(r.x + 6.0, r.bottom() - 2.0, (r.w - 12.0).max(4.0), 2.0)
+                } else {
+                    Rect::new(r.x, r.y + 12.0, m.mark_bar_w, r.h - 24.0)
+                };
+                p.rbox(bar, tk::RADIUS_BAR, pal.accent);
             }
             // muted, the selected one in the text colour (the kit's .rail-btn, .rail-btn.on)
-            p.icon(it.icon(), m.rail_icon, r.cx(), r.cy(), if on { pal.text } else { pal.muted });
+            let icon = m.rail_icon.min(r.w - 6.0).max(12.0);
+            p.icon(it.icon(), icon, r.cx(), r.cy(), if on { pal.text } else { pal.muted });
             if it == RailItem::Mail {
                 self.small_badge(p, r, inbox_unread, true, false);
-                if self.compact_composer(f.title.w) {
+                if !horizontal && self.compact_composer(f.title.w) {
                     p.icon(icons::DOWN, 9.0, r.cx(), r.bottom() - 6.0, pal.accent);
                 }
             }
@@ -6865,7 +6925,7 @@ impl App for Shell {
         if !assistant_key && !popup_owns_pointer && self.ai_event(cx, &event) { self.after(cx); return; }
         let (w, h) = cx.size();
         let f = self.frame(cx);
-        let body = layout::body(w, h, &self.m);
+        let body = layout::body(w, h, &self.layout_metrics(self.m));
         match event {
             Event::PointerMove { x, y } => {
                 if self.side.dragging() {
@@ -7463,14 +7523,15 @@ impl App for Shell {
             };
             signin::draw(p, &pal, &self.m, area, &mut self.signin, &look);
         } else {
-            if meets(damage, f.rail) { self.draw_rail(p, &f); }
+            if f.rail.w > 0.0 && meets(damage, f.rail) { self.draw_rail(cx, p, &f); }
+            if self.saved.rail == RailMode::Top && meets(damage, f.title) { self.draw_title_rail(cx, p, &f); }
             if f.side.w > 0.0 && (meets(damage, f.side) || meets(damage, f.side_grip)) {
                 self.draw_sidebar(cx.anim(), p, &f);
                 let hot = matches!(self.hover, Some(Target::SideGrip)) || self.side.dragging();
                 if self.auto_sidebar() {
                     p.fill(Rect::new(f.side.right() - layout::SPLIT, f.side.y, layout::SPLIT, f.side.h), pal.line);
                 } else {
-                    splitter::draw(p, &pal, self.side.rects(layout::body(w, h, &self.m), Axis::Horizontal), Axis::Horizontal, hot);
+                    splitter::draw(p, &pal, self.side.rects(layout::body(w, h, &self.layout_metrics(self.m)), Axis::Horizontal), Axis::Horizontal, hot);
                 }
             }
             let assistant_bar = self.reader_drawer_bar(&f);

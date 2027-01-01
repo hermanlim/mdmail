@@ -220,6 +220,22 @@ pub struct Saved {
     pub list: Option<String>,
     pub assistant_width: Option<f32>,
     pub compose_window: Option<ComposeWindow>,
+    /// Where the app-switcher rail sits: the left column (default), horizontally right of the
+    /// search field in the title row, or hidden.
+    pub rail: RailMode,
+}
+
+/// Where the app-switcher rail is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RailMode { #[default] Left, Top, Hidden }
+
+impl RailMode {
+    pub fn parse(s: &str) -> RailMode {
+        match s { "top" => RailMode::Top, "hidden" => RailMode::Hidden, _ => RailMode::Left }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self { RailMode::Left => "left", RailMode::Top => "top", RailMode::Hidden => "hidden" }
+    }
 }
 
 impl Saved {
@@ -231,6 +247,7 @@ impl Saved {
             window: line("window"), sidebar: line("sidebar"), list: line("list"),
             assistant_width: v["assistantWidth"].as_f64().map(|w| assistant_width(w as f32)),
             compose_window: ComposeWindow::from_json(&v["composeWindow"]),
+            rail: v["rail"].as_str().map(RailMode::parse).unwrap_or_default(),
         }
     }
 
@@ -241,6 +258,7 @@ impl Saved {
         }
         if let Some(w) = self.assistant_width { v["assistantWidth"] = json!(assistant_width(w)); }
         if let Some(cw) = &self.compose_window { v["composeWindow"] = cw.to_json(); }
+        if self.rail != RailMode::Left { v["rail"] = json!(self.rail.as_str()); }
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
 }
@@ -567,6 +585,28 @@ pub fn rail_items(rail: Rect, m: &Metrics, admin: bool, assistant: bool) -> Vec<
     }).collect()
 }
 
+/// The rail's buttons laid out horizontally in the title row, starting just right of the
+/// search field (`search`; the app mark when there is none) and running toward the window
+/// buttons. The buttons shrink from 32 px to fit the free space, but no smaller than 18 px.
+pub fn title_rail_items(title: Rect, search: Option<Rect>, m: &Metrics, admin: bool, assistant: bool) -> Vec<(RailItem, Rect)> {
+    let all = RailItem::all(admin, assistant);
+    let n = all.len() as f32;
+    let start = search.map_or(m.mark_w + 10.0, |r| r.right() + 10.0);
+    let right = if chrome::NATIVE_FRAME { title.right() - 10.0 } else { caption(title.w, 0).x - 8.0 };
+    let gap = 2.0;
+    let max = (m.title_h - 8.0).min(m.rail_btn);
+    let fit = ((right - start - gap * (n - 1.0)) / n).floor();
+    if fit < 18.0 { return Vec::new(); }
+    let btn = fit.min(max);
+    let y = ((m.title_h - btn) / 2.0).round();
+    let mut x = start;
+    all.into_iter().map(|it| {
+        let r = Rect::new(x.round(), y, btn, btn);
+        x += btn + gap;
+        (it, r)
+    }).collect()
+}
+
 /// The open sidebar's parts, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SideParts {
@@ -799,6 +839,25 @@ mod tests {
     }
 
     #[test]
+    fn title_rail_items_run_right_of_search_and_fit() {
+        let w = 1280.0;
+        let title = Rect::new(0.0, 0.0, w, M.title_h);
+        let search = Rect::new(294.0, 5.0, 520.0, 30.0);
+        let items = title_rail_items(title, Some(search), &M, true, true);
+        assert_eq!(items.len(), 9);
+        assert_eq!(items[0].1.x, search.right() + 10.0);
+        assert!(items.windows(2).all(|p| p[0].1.right() <= p[1].1.x));
+        assert!(items.iter().all(|(_, r)| r.x >= search.right() + 10.0 && r.right() <= w));
+        // no search (Contacts, Settings): starts after the app mark
+        let none = title_rail_items(title, None, &M, false, false);
+        assert_eq!(none.first().unwrap().1.x, M.mark_w + 10.0);
+        assert_eq!(none.len(), 7);
+        // too narrow for the icons beside the mark: none are drawn rather than overlapping
+        let narrow = Rect::new(0.0, 0.0, 340.0, M.title_h);
+        assert!(title_rail_items(narrow, None, &M, true, true).is_empty());
+    }
+
+    #[test]
     fn sidebar_parts_stack_without_overlap() {
         let side = Rect::new(52.0, 40.0, 233.0, 760.0);
         for (head, meter) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -821,8 +880,13 @@ mod tests {
 
     #[test]
     fn saved_sizes_round_trip_and_bad_ones_are_dropped() {
-        let s = Saved { window: Some("w".into()), sidebar: Some("a:240;a".into()), list: None, assistant_width: None, compose_window: None };
+        let s = Saved { window: Some("w".into()), sidebar: Some("a:240;a".into()), list: None, assistant_width: None, compose_window: None, rail: RailMode::Left };
         assert_eq!(Saved::parse(&s.to_json()), s);
+        let top = Saved { rail: RailMode::Top, ..s.clone() };
+        assert_eq!(Saved::parse(&top.to_json()), top);
+        let hidden = Saved { rail: RailMode::Hidden, ..Saved::default() };
+        assert_eq!(Saved::parse(&hidden.to_json()), hidden);
+        assert_eq!(Saved::parse(r#"{"rail": "nonsense"}"#), Saved::default());
         assert_eq!(Saved::parse("not json"), Saved::default());
         assert_eq!(Saved::parse(r#"{"sidebar": 5, "list": ""}"#), Saved::default());
     }

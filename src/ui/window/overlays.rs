@@ -602,6 +602,9 @@ impl Shell {
                 self.theme = to.into();
                 self.set_theme(cx);
             }
+            "rail:left" => self.set_rail_mode(cx, RailMode::Left),
+            "rail:top" => self.set_rail_mode(cx, RailMode::Top),
+            "rail:hidden" => self.set_rail_mode(cx, RailMode::Hidden),
             "shortcuts" => self.sheet_open(cx),
             "a11y" => {
                 self.go_view(cx, RailItem::Settings);
@@ -648,6 +651,9 @@ impl Shell {
         }
         match command {
             "close-window" => self.close_window(cx),
+            "rail:left" => self.set_rail_mode(cx, RailMode::Left),
+            "rail:top" => self.set_rail_mode(cx, RailMode::Top),
+            "rail:hidden" => self.set_rail_mode(cx, RailMode::Hidden),
             "settings" => self.palette_command(cx, "go:settings"),
             "compose" => self.palette_command(cx, "compose"),
             "shortcuts" => self.sheet_open(cx),
