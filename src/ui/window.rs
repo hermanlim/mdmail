@@ -82,8 +82,6 @@ use super::timers::{refresh_for, Change, Timer, Timers};
 use super::{background, demo, icons, kit, post, shot, skeleton, states, Msg};
 use crate::{app, jmap, mail, settings};
 use mdshared_ui::chrome::WinButton;
-#[cfg(not(target_os = "macos"))]
-use mdshared_ui::chrome;
 use mdshared_ui::controls::field::{self, FramedField};
 use mdshared_ui::cursor::Cursor;
 use mdshared_ui::focus::{self, Focus};
@@ -258,7 +256,6 @@ struct CheckedReader {
 
 pub struct Shell {
     m: Metrics,
-    #[cfg(target_os = "macos")]
     windowed_title_inset: std::cell::Cell<f32>,
     col: Colours,
     /// The "theme" setting as read at start (or set by the automation channel).
@@ -686,7 +683,6 @@ impl Shell {
         if let Some(s) = &saved.list { list.apply_setting(s); }
         Shell {
             m,
-            #[cfg(target_os = "macos")]
             windowed_title_inset: std::cell::Cell::new(0.0),
             col: Self::colours_for(&theme, system_dark),
             theme,
@@ -833,10 +829,7 @@ impl Shell {
 
     fn base_frame(&self, cx: &Cx<'_, Msg>) -> Frame {
         let (w, h) = layout::client_size(cx);
-        #[cfg(target_os = "macos")]
         let metrics = self.layout_metrics(Metrics { mark_w: self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset), ..self.m });
-        #[cfg(not(target_os = "macos"))]
-        let metrics = self.layout_metrics(self.m);
         self.layout_frame(w, h, &metrics)
     }
 
@@ -1544,7 +1537,6 @@ impl Shell {
         self.mlist.replace(Vec::new());
         self.reader_closed();
         self.reader.clear_recipients();
-        #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
         {
             // The reader's website store belongs to this account session.
             self.web = None;
@@ -2709,8 +2701,6 @@ impl Shell {
     fn open_message_in(&mut self, cx: &mut Cx<'_, Msg>, id: &str, may_mark_read: bool, may_send_receipt: bool, mode: OpenMode) {
         crate::ui::framerec::stage(|| format!("click {id}"));
         // a start of the HTML view given up for being slow is tried again with this open
-        #[cfg(windows)]
-        { self.rx.web_start_held = false; }
         // a message whose body is cached waits, out of view, until its page is laid out, and
         // the message on screen stays until then: both change in one frame (`defer_open`)
         if self.defer_open(cx, id, may_mark_read, may_send_receipt, mode) { return; }
@@ -2738,8 +2728,6 @@ impl Shell {
         // the message on screen goes at the click, its page too: the reader's own ground shows
         // until the next one is ready (then its skeleton, after `SHOW_AFTER`), never the one before
         if self.reader.guard.current() != Some(id) {
-            #[cfg(feature = "servo-reader")]
-            self.upgrade_reader_to_servo_on_open(cx);
             // (a message from the cache shows in this call: its page swaps in over the one on
             // screen, or takes it from view itself, `defer_open`)
             if instant.is_none() { self.page_away(); }
@@ -3215,8 +3203,6 @@ impl Shell {
     /// them. Runs whether or not the colours changed (a change of Windows' app mode alone).
     fn set_theme(&mut self, cx: &mut Cx<'_, Msg>) {
         self.set_theme_colours(cx);
-        #[cfg(windows)]
-        self.restore_window_mode(cx);
     }
 
     fn set_theme_colours(&mut self, cx: &mut Cx<'_, Msg>) {
@@ -3271,8 +3257,6 @@ impl Shell {
         cx.cancel_timer(THEME_HOLD_TIMER);
         self.col = colours;
         cx.set_dark(dark);
-        #[cfg(windows)]
-        self.restore_window_mode(cx);
         cx.request_redraw_all();
     }
 
@@ -3281,11 +3265,6 @@ impl Shell {
     /// taskbar) without remembering what the app asked for, and the toolkit writes it only when
     /// the app's mode changes. Runs on a theme change and when the window gets focus; a "system"
     /// theme follows Windows, so nothing is put back.
-    #[cfg(windows)]
-    fn restore_window_mode(&self, cx: &Cx<'_, Msg>) {
-        if self.theme == "system" { return; }
-        if let Some(h) = window_hwnd(cx.window()) { mdshared_ui::platform::style_window(h, self.col.pal.dark); }
-    }
 
     /// The page in the new colours was revealed, or it took too long: the window follows.
     pub(super) fn end_theme_hold(&mut self, cx: &mut Cx<'_, Msg>) {
@@ -3323,10 +3302,6 @@ impl Shell {
     fn target(&self, cx: &Cx<'_, Msg>, x: f32, y: f32) -> Option<Target> {
         let (w, _) = cx.size();
         let f = self.frame(cx);
-        #[cfg(not(target_os = "macos"))]
-        for (n, b) in [(0, WinButton::Close), (1, WinButton::Max), (2, WinButton::Min)] {
-            if layout::caption(w, n).contains(x, y) { return Some(Target::Caption(b)); }
-        }
         // the search field's hit comes before the title row's, which takes the rest of the row
         if f.search.is_some_and(|r| r.contains(x, y)) { return Some(Target::Search); }
         // a rail moved into the title row sits right of the search field, over the title drag area
@@ -4928,8 +4903,6 @@ impl Shell {
         if cmd == "settings" { return Some(self.settings_command(cx, rest)); }
         if cmd == "files" { return Some(self.files_command(cx, rest)); }
         // the pages as composition layers: their state, and a rebuild of the host's side
-        #[cfg(any(windows, feature = "servo-reader"))]
-        if cmd == "layers" { return Some(self.layers_command(cx, rest)); }
         if cmd == "cal" { return Some(self.cal_command(cx, rest)); }
         if cmd == "contacts" { return Some(self.contacts_command(cx, rest)); }
         if cmd == "body" { return Some(self.body_command(cx, rest)); }
@@ -5611,10 +5584,7 @@ impl Shell {
         let m = self.m;
         p.fill(f.title, pal.title);
         self.search.set_placeholder(self.search_hint());
-        #[cfg(target_os = "macos")]
         let inset = crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset);
-        #[cfg(not(target_os = "macos"))]
-        let inset = 0.0;
         p.icon(icons::MAIL, m.mark_icon, inset + 22.0, f.title.cy(), pal.accent);
         p.text(Face::Semibold, m.mark_text, inset + 38.0, f.title.cy(), "mdmail", pal.text, m.mark_w - 44.0);
         if let Some(r) = f.search {
@@ -5633,20 +5603,6 @@ impl Shell {
                 p.frame(k, tk::RADIUS_SM, pal.bar, pal.line);
                 p.text_center(Face::Ui, m.text_small, k, "/", pal.muted);
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let w = f.title.w;
-            let maximized = cx.maximized();
-            for (n, b) in [(0, WinButton::Close), (1, WinButton::Max), (2, WinButton::Min)] {
-                let t = Target::Caption(b);
-                let r = layout::caption(w, n);
-                kit::animate(p, target_key(t), r, self.target_ix(t), |p, h, pr| chrome::draw_win_button(p, &pal, b, r, maximized, h, pr));
-            }
-            // snap layouts over the maximize button, less the resize band at the top
-            let mut max = layout::caption(w, 1);
-            if !cx.maximized() { max.y += mdshared_ui::window::EDGE; max.h -= mdshared_ui::window::EDGE; }
-            cx.set_maximize_button(Some(max));
         }
     }
 
@@ -5731,14 +5687,11 @@ impl Shell {
     }
 
     fn rail_items(&self, cx: &Cx<'_, Msg>, f: &Frame) -> Vec<(RailItem, Rect)> {
-        #[cfg(not(target_os = "macos"))]
-        let _ = cx;
         match self.saved.rail {
             RailMode::Left => layout::rail_items(f.rail, &self.m, self.admin_on(), self.assistant_rail_on()),
             RailMode::Top => {
                 #[allow(unused_mut)]
                 let mut m = self.m;
-                #[cfg(target_os = "macos")]
                 { m.mark_w = self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset); }
                 layout::title_rail_items(f.title, f.search, &m, self.admin_on(), self.assistant_rail_on())
             }
@@ -6415,13 +6368,6 @@ impl Shell {
     }
 
     fn hardware_input() -> bool {
-        #[cfg(windows)]
-        {
-            use windows::Win32::UI::Input::{GetCurrentInputMessageSource, INPUT_MESSAGE_SOURCE, IMO_HARDWARE};
-            let mut source = INPUT_MESSAGE_SOURCE::default();
-            (unsafe { GetCurrentInputMessageSource(&mut source) }).is_ok() && source.originId == IMO_HARDWARE
-        }
-        #[cfg(not(windows))]
         true
     }
 }
@@ -6435,8 +6381,6 @@ impl App for Shell {
         }
         self.ai_frame_presented(cx, report);
         // layers: the pages are sized after the frame that moved their slots is on screen
-        #[cfg(any(windows, feature = "servo-reader"))]
-        self.layers_presented(cx);
         let Some(dialog) = self.rx.code.as_mut() else { return };
         let pointer = if self.background { Some(self.pointer) }
             else { super::code_dialog::native_pointer(cx.window(), cx.scale()) };
@@ -6475,9 +6419,6 @@ impl App for Shell {
     }
 
     fn start(&mut self, cx: &mut Cx<'_, Msg>) {
-        #[cfg(windows)]
-        self.start_windows_post(cx);
-        #[cfg(not(windows))]
         post::attach(cx.proxy());
         crate::avatars::sweep_startup();
         crate::set_dark(self.dark());
@@ -6486,7 +6427,6 @@ impl App for Shell {
         // Set NOACTIVATE before restoring a background test window.
         if self.background { self.no_activate(cx); }
         self.restore_window(cx);
-        #[cfg(target_os = "macos")]
         crate::platform::macos::install_menu();
         self.responsive = layout::Responsive::at(layout::client_size(cx).0);
         if self.background && crate::automation::enabled() {
@@ -6497,11 +6437,6 @@ impl App for Shell {
         crate::msgload::SHARED.with(|s| *s.borrow_mut() = Some(self.shared.clone()));
         if crate::automation::enabled() { crate::automation::listen(); }
         // mailto: links from later launches come here (`instance`, the single-instance handoff)
-        #[cfg(not(unix))]
-        crate::instance::listen(|crate::instance::Request::Link(url)| {
-            post::hop(move |sh, cx| sh.mailto_arrived(cx, url));
-            true
-        });
         self.start_desktop();
         self.start_hidden(cx);
         if self.demo {
@@ -6563,12 +6498,6 @@ impl App for Shell {
         }
         // a new window size: the ring's card is checked against the next layout
         if matches!(event, Event::Resize { .. } | Event::Scale(_)) { self.rx.ring_layout_check = true; }
-        #[cfg(windows)]
-        if matches!(event, Event::CloseRequested) && crate::platform::win::take_outbox_wake() {
-            // A worker message must still run when the window is hidden or input is blocked.
-            if let Some(message) = post::receive() { self.message(cx, message); }
-            return;
-        }
         if interrupts_assistant_link_check(&event) && self.ai_cancel_link_check() {
             cx.request_redraw_all();
         }
@@ -6583,11 +6512,7 @@ impl App for Shell {
             Event::FileHoverCancelled => { self.file_hover(cx, file_drop::DropSource::Host, false); return; }
             Event::FileDropped(_) => return,
             // the host made its layers again (a lost graphics device or rebuild): the pages attach again
-            #[cfg(any(windows, feature = "servo-reader"))]
-            Event::LayersRebuilt => { self.layers_rebuilt(cx); return; }
             // a screen reader started while the pages are layers: they become windowed (S9)
-            #[cfg(windows)]
-            Event::Focus(true) => self.layers_screen_reader(cx),
             _ => {}
         }
         if self.editor_write_pending() {
@@ -6736,10 +6661,6 @@ impl App for Shell {
             cx.request_redraw_all();
         }
         // a page shown as a layer has no window of its own: the pointer and keys over it are its
-        #[cfg(feature = "servo-reader")]
-        if self.servo_keys(cx, &event) { return; }
-        #[cfg(any(windows, feature = "servo-reader"))]
-        if self.page_pointer(cx, &event) { return; }
         // a key, typed text or a press: the caret is solid from here and blinks again later
         if matches!(event, Event::Key(_) | Event::Text(_) | Event::Preedit(_) | Event::Press { .. }) { super::caret::restart(); }
         // the tooltip sees every event first (a press, a key or the wheel takes it away)
@@ -7194,8 +7115,6 @@ impl App for Shell {
                 cx.request_redraw_all();
             }
             Event::Focus(_) | Event::Scale(_) => {
-                #[cfg(windows)]
-                if matches!(event, Event::Focus(true)) { self.restore_window_mode(cx); }
                 // back from another app or client: the filters list is read from the server again
                 if matches!(event, Event::Focus(true)) { self.settings_filters_refresh(); }
                 cx.request_redraw_all()
@@ -7213,10 +7132,6 @@ impl App for Shell {
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
         // layers (Windows): the screen reader's check (S9)
-        #[cfg(windows)]
-        if self.layers_timer(cx, name) { return; }
-        #[cfg(feature = "servo-reader")]
-        if self.servo_idle_fired(cx, name) { return; }
         if self.scrollbars_timer(cx, name) { return; }
         if name == "centre-bar" { self.centre_bar_timer(cx, name); return; }
         if name == "files-preview-bar" { self.files_preview_bar_timer(cx, name); return; }
@@ -7373,8 +7288,6 @@ impl App for Shell {
             Some(Timer::OpenHold) => { self.rx.commit_timeout = true; self.commit_pending_open(cx); self.rx.commit_timeout = false; }
             Some(Timer::FrontWatch) => self.front_watch_fired(cx),
             Some(Timer::PrepAhead) => self.prep_ahead(cx),
-            #[cfg(windows)]
-            Some(Timer::WebStart) => self.reader_web_start_timeout(cx),
             Some(Timer::Risky) => { self.risky_close(); cx.request_redraw_all(); }
             Some(Timer::Badge) => self.badge_timer(cx),
             Some(Timer::Reminders) => self.reminder_tick(cx),
@@ -7400,7 +7313,6 @@ impl App for Shell {
                 if let Some(answer) = self.automation(cx, &line, &reply) { let _ = reply.send(answer); }
             }
             Msg::Run(f) => f(self, cx),
-            #[cfg(unix)]
             Msg::Instance(request) => match request {
                 crate::instance::Request::Link(url) => self.mailto_arrived(cx, url),
                 crate::instance::Request::ShowWindow => self.show_main(cx),
@@ -7451,10 +7363,6 @@ impl App for Shell {
     fn draw(&mut self, cx: &mut Cx<'_, Msg>, p: &mut Painter, damage: Rect) {
         let _selection = super::selection::frame(cx.high_contrast());
         // layers: pages dropped whole (a session's card pool) take their layers along
-        #[cfg(windows)]
-        super::webview::win_layer::reap(cx);
-        #[cfg(all(not(windows), feature = "servo-reader"))]
-        super::webview::servo::reap(cx);
         // a switch draws the old view as it was (input is blocked); only a sign-out shows its card
         if self.signing_out && !self.switching {
             // nothing of the window's menu outlives the sign-out card
@@ -7474,7 +7382,6 @@ impl App for Shell {
         if self.menu_in_main() {
             if let Some(m) = self.menu.as_mut() { m.place(p, Rect::new(0.0, 0.0, w, h), Self::menu_look(), cx.high_contrast()); }
         }
-        #[cfg(target_os = "macos")]
         self.prepare_mac_web_cover(p, w, h);
         self.web_before_draw(cx, p, w, h);
         self.files_before_draw(cx);
@@ -7496,10 +7403,6 @@ impl App for Shell {
         self.ai_hide_unplaced(cx, &f);
         let pal = self.col.pal;
         // an open menu stands where this frame draws it before the motion reads its bounds
-        #[cfg(not(target_os = "macos"))]
-        if self.menu_in_main() {
-            if let Some(m) = self.menu.as_mut() { m.place(p, Rect::new(0.0, 0.0, w, h), Self::menu_look(), cx.high_contrast()); }
-        }
         // the kit's frame: every control's hover and press motion (`ui::kit`)
         kit::begin_frame(cx.now(), cx.anim().animates(), cx.high_contrast());
         // what changed since the last frame is saved to blend from, before this one draws
@@ -7556,8 +7459,6 @@ impl App for Shell {
             }
             // the pages shown as layers: here in the frame, over the content and under
             // everything drawn from here on (a toast, the tooltip, a dialog, a menu, its scrim)
-            #[cfg(any(windows, feature = "servo-reader"))]
-            self.put_page_layers(cx, p, &f);
             if let Some(surface) = self.ai_surface(&f) {
                 if meets(damage, surface) {
                     self.draw_ai(cx, p, &f);
@@ -7593,8 +7494,6 @@ impl App for Shell {
         let toast_height = if preview { self.preview_toast_height() } else { 0.0 };
         self.draw_files_overlays(cx, p, &f, toast_height);
         // the Files preview's page (layers, Windows): over its own overlay, under the rest
-        #[cfg(windows)]
-        self.put_files_layer(cx, p);
         if preview {
             toast_page.h -= self.files_toast_offset();
             self.draw_toasts(cx, p, toast_page);
@@ -7688,10 +7587,7 @@ impl App for Shell {
         }
         self.draw_file_drop_refusal(p, w, h);
         self.capture_shots(cx, p, damage, w, h);
-        #[cfg(target_os = "macos")]
         self.finish_mac_web_cover(cx, p, w, h);
-        #[cfg(not(target_os = "macos"))]
-        self.finish_web_cover(cx, p, w, h);
         // what the kit still moves is drawn again, at the animator's next frame
         if let Some((r, at)) = kit::end_frame() { cx.animating(r); cx.anim().wake_at(at); }
         // the HTML view in its slot (shown, parked under a popup, hidden)
@@ -8967,11 +8863,6 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
-fn window_hwnd(w: &winit::window::Window) -> Option<isize> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match w.window_handle().ok()?.as_raw() { RawWindowHandle::Win32(h) => Some(h.hwnd.get()), _ => None }
-}
 
 
 fn menu_owns_release(editing: bool, pressed: &mut bool) -> bool {

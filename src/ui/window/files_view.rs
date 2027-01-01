@@ -1597,13 +1597,6 @@ fn demo_blob_serial() -> u64 {
 }
 
 fn native_enter_held() -> bool {
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN};
-        // SAFETY: only samples the current key state.
-        unsafe { GetAsyncKeyState(VK_RETURN.0.into()) < 0 }
-    }
-    #[cfg(not(windows))]
     { false }
 }
 

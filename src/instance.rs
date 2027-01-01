@@ -15,11 +15,9 @@ use std::time::Duration;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
     Link(String),
-    #[cfg(unix)]
     ShowWindow,
 }
 
-#[cfg(unix)]
 const SHOW_WINDOW: &str = "show-window";
 
 fn file() -> std::path::PathBuf {
@@ -67,8 +65,6 @@ pub fn send(e: &Endpoint, url: &str) -> bool {
     if r.read_line(&mut hello).is_err() || hello.trim() != e.greet { return false; }
     // it is our mdmail: its window may come to the front (this launch is the user's click and
     // hands that right on); never whatever else holds a stale port
-    #[cfg(windows)]
-    crate::platform::win::allow_foreground(e.pid);
     let _ = r.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
     if writeln!(w, "{}\n{}", e.token, url.replace(['\r', '\n'], "")).is_err() { return false; }
     let mut line = String::new();
@@ -82,7 +78,6 @@ pub fn forward(url: &str) -> bool {
 
 /// Wait only for the primary to publish its endpoint. Its listener can accept
 /// requests while the main thread is still starting the window.
-#[cfg(unix)]
 pub(crate) fn forward_to_primary(request: Request) -> bool {
     let wire = match &request {
         Request::Link(url) => url.as_str(),
@@ -112,7 +107,6 @@ fn read_request(stream: impl Read, token: &str) -> Option<Request> {
     r.read_line(&mut url).ok()?;
     if t.trim() != token { return None; }
     let url = url.trim().to_string();
-    #[cfg(unix)]
     if url == SHOW_WINDOW { return Some(Request::ShowWindow); }
     crate::protocol_links::accepts(&url).then_some(Request::Link(url))
 }

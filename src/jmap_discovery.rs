@@ -88,67 +88,11 @@ pub fn requires_confirmation(domain: &str, authority: &str, evidence: crate::jma
 
 struct SystemResolver;
 
-#[cfg(windows)]
-mod windows_dns {
-    use super::{Resolver, Srv, SystemResolver};
-    use windows::core::PCWSTR;
-    use windows::Win32::NetworkManagement::Dns::*;
 
-    impl Resolver for SystemResolver {
-        fn srv(&self, name: &str) -> Vec<Srv> {
-            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            let mut head = std::ptr::null_mut();
-            let opts = DNS_QUERY_TREAT_AS_FQDN | DNS_QUERY_NO_MULTICAST;
-            // The W function returns wide records through the API's generic record pointer.
-            unsafe {
-                let status = DnsQuery_W(PCWSTR(wide.as_ptr()), DNS_TYPE_SRV, opts, None, &mut head, None);
-                let records = if status.0 == 0 { read_records(head.cast()) } else { Vec::new() };
-                if !head.is_null() { DnsFree(Some(head.cast()), DnsFreeRecordList); }
-                records
-            }
-        }
-    }
-
-    // SAFETY: `next` must be null or a live DNS_RECORDW list with valid SRV strings.
-    unsafe fn read_records(mut next: *const DNS_RECORDW) -> Vec<Srv> {
-        let mut out = Vec::new();
-        while let Some(r) = unsafe { next.as_ref() } {
-            next = r.pNext;
-            let section = unsafe { r.Flags.DW } & 3; // DNS_RECORD_FLAGS.Section (low two bits)
-            if r.wType != DNS_TYPE_SRV.0 || section != DnsSectionAnswer.0 as u32 { continue; }
-            let srv = unsafe { r.Data.SRV };
-            if srv.pNameTarget.is_null() { continue; }
-            if let Ok(target) = unsafe { srv.pNameTarget.to_string() } {
-                out.push(Srv { target, port: srv.wPort, priority: srv.wPriority, weight: srv.wWeight });
-            }
-        }
-        out
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn reads_wide_srv_answers_only() {
-        let mut target: Vec<u16> = "Jmap.Example.COM.".encode_utf16().chain([0]).collect();
-        let mut record = DNS_RECORDW::default();
-        record.wType = DNS_TYPE_SRV.0;
-        record.Flags.DW = DnsSectionAnswer.0 as u32;
-        record.Data.SRV = DNS_SRV_DATAW { pNameTarget: windows::core::PWSTR(target.as_mut_ptr()), wPriority: 25, wWeight: 8, wPort: 8443, Pad: 0 };
-        let mut additional = record;
-        additional.Flags.DW = DnsSectionAddtional.0 as u32;
-        record.pNext = &mut additional;
-        assert_eq!(unsafe { read_records(&record) }, vec![Srv { target: "Jmap.Example.COM.".into(), port: 8443, priority: 25, weight: 8 }]);
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Resolver for SystemResolver {
     fn srv(&self, name: &str) -> Vec<Srv> { crate::platform::dns::srv(name) }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-impl Resolver for SystemResolver {
-    fn srv(&self, _: &str) -> Vec<Srv> { Vec::new() }
-}
 
 #[cfg(test)]
 mod tests {

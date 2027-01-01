@@ -2974,9 +2974,7 @@ impl DetailText {
         let brush = |ink| { let [r, g, b] = selected.unwrap_or(ink); [r, g, b, 255] };
         DETAIL_SHAPER.with_borrow_mut(|(fonts, cx)| {
             let mut b = cx.ranged_builder(fonts, &self.text, scale, true);
-            let family = if self.mono { "Consolas, monospace" } else if cfg!(target_os = "windows") {
-                "Segoe UI Variable Text, Segoe UI, sans-serif"
-            } else { "system-ui, sans-serif" };
+            let family = if self.mono { "Consolas, monospace" } else { "system-ui, sans-serif" };
             b.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
             b.push_default(StyleProperty::FontSize(size));
             b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.35)));

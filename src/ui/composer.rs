@@ -378,7 +378,7 @@ fn unique_template_chips(chips: &str) -> Vec<crate::recipients::Recipient> {
 /// The composer's state on screen.
 /// Whether composing in a separate OS window is supported on this platform.
 pub const fn popout_supported() -> bool {
-    cfg!(windows)
+    false
 }
 
 pub struct Composer {

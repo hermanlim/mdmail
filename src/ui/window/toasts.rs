@@ -362,8 +362,6 @@ impl Shell {
             StatusAction::QuitWithoutSaving => self.ask_open(super::folder_menu::Ask::QuitWithoutSaving),
             StatusAction::ReviewQuitDraft(draft) => self.ask_open(super::folder_menu::Ask::QuitDraft(draft)),
             StatusAction::Restart => {
-                #[cfg(windows)]
-                if let Err(e) = crate::updater::install_now() { self.status = e.as_error(); }
                 self.refresh_update_settings(cx);
             }
         }

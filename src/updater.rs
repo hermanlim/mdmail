@@ -119,8 +119,6 @@ fn set(status: Status, target: Option<&str>, notes: Option<&str>) {
 }
 
 /// Tests: the updater is in this state (what a check, a download or a failure leaves).
-#[cfg(all(test, windows))]
-pub(crate) fn set_state_for_test(status: Status, target: &str) { set(status, Some(target), None); }
 
 // Only the test binary can use a loopback server in place of GitHub.
 #[cfg(test)]
@@ -541,28 +539,9 @@ fn prepare_install(
 
 const SETUP_RUNNING: &str = "mdmail Setup is already running. Try again after it finishes.";
 
-#[cfg(windows)]
-fn setup_in_progress() -> bool {
-    use windows::core::{w, HRESULT};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND};
-    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-
-    // Inno Setup creates these for both Hub and direct installs. Access denied also
-    // means we cannot safely assume that another session is idle.
-    [w!("mdmailSetup"), w!(r"Global\mdmailSetup")].into_iter().any(|name| unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) {
-            Ok(handle) => { let _ = CloseHandle(handle); true }
-            Err(e) => e.code() != HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0),
-        }
-    })
-}
 
 fn launch_pending(mut pending: Pending) -> Result<(), String> {
     if !enabled() { return Err(NOT_THIS_PROFILE.into()); }
-    #[cfg(windows)]
-    if matches!(pending.kind.as_str(), "Inno" | "Msi") && setup_in_progress() {
-        return Err(SETUP_RUNNING.into());
-    }
     // Consume the one-time approval before starting the helper. Keep the verified package
     // available for a retry if the helper defers to Hub, times out or setup fails.
     if pending.approved {
@@ -663,8 +642,6 @@ fn install(p: &Pending) -> Result<(), String> {
                 cmd.env("MDMAIL_SETUP_SIZE", offer.asset.size.to_string())
                     .env("MDMAIL_SETUP_SHA256", offer.asset.sha256);
             }
-            #[cfg(windows)]
-            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
             cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
         }
         k => Err(format!("{k} installs can't update themselves.")),

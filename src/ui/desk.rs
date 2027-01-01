@@ -129,7 +129,6 @@ fn image(unread: i64) -> Option<Image> {
     Image::new(32, 32, icon::render(&icon::app_svg(n), 32)?)
 }
 
-#[cfg(target_os = "macos")]
 fn template_images(unread: bool) -> Vec<Image> {
     // The unread dot sits just above the shortened envelope's top-right corner.
     let svg = if unread {
@@ -181,7 +180,6 @@ impl Desk {
         let Some(img) = image(0) else { return };
         match Tray::new_within(&Identity { name: "mdmail", id: "mdmail" }, &img, wake, TRAY_WAIT) {
             Ok(mut t) => {
-                #[cfg(target_os = "macos")]
                 if let Err(e) = t.set_template_icon(&template_images(false)) { self.note(format!("tray template: {e}")); }
                 if let Err(e) = t.set_menu(&menu()) { self.note(format!("tray menu: {e}")); }
                 self.tray = Some(t);
@@ -199,27 +197,16 @@ impl Desk {
     /// The unread count on the tray icon, its tooltip and the taskbar button `hwnd`.
     pub fn set_count(&mut self, n: i64, hwnd: Option<isize>) {
         if self.count == Some(n) { return; }
-        #[cfg(target_os = "macos")]
         let template_changed = self.count.map(|last| last > 0) != Some(n > 0);
         self.count = Some(n);
         self.tooltip = desktop::tooltip(n);
         self.note(format!("badge {n}"));
         if self.inert { return; }
-        #[cfg(target_os = "macos")]
         crate::platform::macos::set_badge(n);
         if let Some(t) = self.tray.as_mut() {
-            #[cfg(target_os = "macos")]
             if template_changed { let _ = t.set_template_icon(&template_images(n > 0)); }
-            #[cfg(not(target_os = "macos"))]
-            if let Some(img) = image(n) { let _ = t.set_icon(&img); }
             let _ = t.set_tooltip(&self.tooltip);
         }
-        #[cfg(windows)]
-        if let Some(hwnd) = hwnd {
-            let px = (n > 0).then(|| icon::render(&icon::overlay_svg(u32::try_from(n).unwrap_or(u32::MAX)), 32)).flatten();
-            crate::platform::win::set_overlay(hwnd, px.as_deref().map(|p| (p, 32)), &self.tooltip);
-        }
-        #[cfg(not(windows))]
         let _ = hwnd;
     }
 }
@@ -231,7 +218,6 @@ mod tests {
 
     fn act(action: &str, context: &str) -> ToastDo { toast_do(&Activation { action: action.into(), context: context.into() }) }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn menu_bar_templates_have_two_scales_and_a_separate_unread_dot() {
         let plain = template_images(false);

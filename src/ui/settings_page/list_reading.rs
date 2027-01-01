@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn message_engine_choice_keeps_saving_what_the_reader_reads() {
         let _scope = settings::CacheScope::new();
-        if !cfg!(feature = "servo-reader") {
+        if true {
             assert!(!keys(&page(settings::page::READING)).contains(&settings::MESSAGE_ENGINE_KEY), "only builds with Servo offer it");
         }
         settings::OFFER_ENGINE_IN_TEST.with(|offer| offer.set(true));

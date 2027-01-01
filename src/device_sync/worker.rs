@@ -454,12 +454,6 @@ fn write_checkpoint(path: &Path, checkpoint: &Checkpoint) -> Result<(), String> 
 
 /// Where this installation's device sync ID is kept.
 fn device_id_path() -> std::path::PathBuf {
-    #[cfg(windows)]
-    return crate::platform::data_dir()
-        .join("device-sync")
-        .join(crate::profile::current())
-        .join("id");
-    #[cfg(not(windows))]
     crate::account_data_dir().join("device-sync-id")
 }
 

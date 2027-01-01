@@ -103,17 +103,11 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         assert!(allowed_path(cfg.join("new").join("a.png").to_str().unwrap(), &cfg, None).is_ok(), "a folder not made yet is fine");
         // a directory link needs a privilege on Windows: without it the check cannot be run here
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&out, cfg.join("lnk")).is_ok();
-        #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(&out, cfg.join("lnk")).is_ok();
         if linked {
             assert!(allowed_path(cfg.join("lnk").join("a.png").to_str().unwrap(), &cfg, None).is_err());
         }
         // a link as the file itself
-        #[cfg(windows)]
-        let flink = std::os::windows::fs::symlink_file(out.join("x.png"), cfg.join("f.png")).is_ok();
-        #[cfg(unix)]
         let flink = std::os::unix::fs::symlink(out.join("x.png"), cfg.join("f.png")).is_ok();
         if flink {
             assert!(allowed_path(cfg.join("f.png").to_str().unwrap(), &cfg, None).is_err());
@@ -121,18 +115,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
-    #[test]
-    #[cfg(windows)] // Windows drive-letter paths
-    fn a_screenshot_goes_only_where_it_may() {
-        let cfg = std::path::Path::new(r"C:\p\mdmail-test");
-        let shots = std::path::Path::new(r"C:\shots");
-        assert!(allowed_path(r"C:\p\mdmail-test\a.png", cfg, None).is_ok());
-        assert!(allowed_path(r"C:\shots\x\b.PNG", cfg, Some(shots)).is_ok());
-        assert!(allowed_path(r"C:\shots\b.png", cfg, None).is_err(), "no shots folder set");
-        assert!(allowed_path(r"C:\p\mdmail-test\a.exe", cfg, None).is_err(), "not a picture");
-        assert!(allowed_path(r"C:\p\mdmail-test\..\..\Windows\a.png", cfg, None).is_err());
-        assert!(allowed_path(r"C:\Users\me\Desktop\a.png", cfg, Some(shots)).is_err());
-        assert!(allowed_path("a.png", cfg, None).is_err(), "relative");
-        assert!(allowed_path(r"C:\p\mdmail-testing\a.png", cfg, None).is_err(), "a sibling that starts alike");
-    }
 }

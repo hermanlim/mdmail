@@ -31,30 +31,10 @@ thread_local! {
 
 /// The performance counter now (the clock `frames.csv`, `events.csv` and WGC's frames share).
 pub fn qpc() -> i64 {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" { fn QueryPerformanceCounter(c: *mut i64) -> i32; }
-        let mut c = 0i64;
-        // SAFETY: writes one i64 we own.
-        unsafe { QueryPerformanceCounter(&mut c); }
-        c
-    }
-    #[cfg(not(windows))]
     { 0 }
 }
 
 fn qpf() -> i64 {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" { fn QueryPerformanceFrequency(c: *mut i64) -> i32; }
-        let mut c = 0i64;
-        // SAFETY: writes one i64 we own.
-        unsafe { QueryPerformanceFrequency(&mut c); }
-        c
-    }
-    #[cfg(not(windows))]
     { 1 }
 }
 

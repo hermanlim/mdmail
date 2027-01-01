@@ -48,9 +48,6 @@ fn clipboard_can_paste((text, html, bitmap): (bool, bool, bool), plain: bool) ->
 }
 
 pub(super) fn clipboard_paste_availability() -> (bool, bool) {
-    #[cfg(windows)]
-    let formats = crate::platform::clipboard_formats();
-    #[cfg(not(windows))]
     let formats = with_clipboard(|clipboard| {
         let text = clipboard.get_text().is_ok();
         let html = !text && clipboard.get().html().is_ok();
@@ -66,7 +63,7 @@ const MAX_CLIPBOARD_HTML: usize = crate::jmap::DEFAULT_MAX_UPLOAD.div_ceil(3) * 
 #[derive(Debug, PartialEq, Eq)]
 enum ClipboardHtml { None, Ready(String), Oversized }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 fn classify_cf_html(raw: &[u8]) -> ClipboardHtml {
     match crate::rte::paste::prepare_cf_html(raw, MAX_CLIPBOARD_HTML) {
         Ok(Some(html)) => ClipboardHtml::Ready(html),
@@ -76,10 +73,6 @@ fn classify_cf_html(raw: &[u8]) -> ClipboardHtml {
 }
 
 fn read_clipboard_html(clipboard: &mut arboard::Clipboard) -> ClipboardHtml {
-    #[cfg(windows)]
-    if let Some(res) = crate::platform::with_clipboard_html(classify_cf_html) {
-        return res;
-    }
     match clipboard.get().html().ok().filter(|h| !h.trim().is_empty()) {
         Some(html) if html.len() <= MAX_CLIPBOARD_HTML => ClipboardHtml::Ready(html),
         Some(_) => ClipboardHtml::Oversized,
@@ -95,24 +88,6 @@ struct ClipboardSelection {
 
 impl ClipboardSelection {
     fn publish(self) -> bool {
-        #[cfg(windows)]
-        if let Some(image) = self.image.as_ref() {
-            if let Some(bytes) = image.bytes.as_ref() {
-                if image.mime == "image/png" {
-                    return crate::platform::copy_clipboard_png(&self.html, &self.plain, bytes);
-                }
-                if let Some(pixels) = crate::rte::image_pixels(image) {
-                    use image::ImageEncoder;
-                    let mut png = Vec::new();
-                    if image::codecs::png::PngEncoder::new(&mut png).write_image(
-                        pixels.as_raw(), pixels.width(), pixels.height(), image::ExtendedColorType::Rgba8,
-                    ).is_ok() {
-                        return crate::platform::copy_clipboard_png(&self.html, &self.plain, &png);
-                    }
-                }
-            }
-        }
-        #[cfg(not(windows))]
         let _ = self.image;
         with_clipboard(|clipboard| clipboard.set_html(self.html, Some(self.plain)).is_ok()).unwrap_or(false)
     }
@@ -1655,8 +1630,6 @@ impl RichBody {
     }
 
     pub(super) fn paste_clipboard(&mut self, plain: bool) -> Outcome {
-        #[cfg(windows)]
-        if !clipboard_can_paste(crate::platform::clipboard_formats(), plain) { return Outcome::Taken; }
         with_clipboard(|clipboard| {
             if !plain {
                 if self.editor.focus_block().kind == Kind::Code {
@@ -3100,21 +3073,6 @@ mod tests {
     }
 
     /// Only on GitHub's machines: anywhere else it would replace what the user has copied.
-    #[cfg(windows)]
-    #[test]
-    fn the_windows_clipboard_gives_back_the_whole_html() {
-        if std::env::var_os("GITHUB_ACTIONS").is_none() { return; }
-        let _rich = crate::compose::RichEditorScope::enabled();
-        let mut body = RichBody::new(Doc::default());
-        assert!(body.paste_html("<h1>Müller</h1><p>Plain <b>bold</b></p><ul><li>One</li></ul>"));
-        let html = crate::rte::html::export(&body.editor.doc);
-        let mut clipboard = arboard::Clipboard::new().unwrap();
-        clipboard.set_html(html.as_str(), Some("plain")).unwrap();
-        let raw = crate::platform::with_clipboard_html(|raw| String::from_utf8(raw.to_vec()).unwrap()).expect("HTML Format");
-        assert!(raw.contains("StartFragment:") && raw.contains(&html), "{raw}");
-        let ClipboardHtml::Ready(read) = read_clipboard_html(&mut clipboard) else { panic!("no HTML read") };
-        assert_eq!(clipboard_blocks(&read), clipboard_blocks(&html));
-    }
 
     #[test]
     fn pasted_colours_are_readable_on_the_dark_page() {

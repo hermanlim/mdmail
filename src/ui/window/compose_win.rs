@@ -158,7 +158,7 @@ pub(super) struct PopoutOrigin {
 /// window gets the same from winit, which drops such repeats too (and, like it, the last place is
 /// kept across a leave). True when `at` (client device pixels) differs from the last one, which
 /// it remembers.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn fresh_pointer_move(last: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     last.replace(at) != Some(at)
 }
@@ -205,8 +205,6 @@ pub(super) struct PopoutState {
     pub os_title: String,
     pub dark_applied: bool,
     pub caret: Option<Rect>,
-    #[cfg(windows)]
-    native: Option<win32::NativeWin>,
 }
 
 impl PopoutState {
@@ -238,8 +236,6 @@ impl PopoutState {
             os_title: String::new(),
             dark_applied: dark,
             caret: None,
-            #[cfg(windows)]
-            native: None,
         }
     }
 
@@ -351,25 +347,6 @@ impl Shell {
                 return;
             }
         }
-        #[cfg(all(windows, not(test)))]
-        {
-            if crate::automation::enabled() && std::env::var_os("MDMAIL_TEST_FAIL_POPOUT_NATIVE").is_some() {
-                self.status = "Could not open a separate compose window.".as_warning();
-                cx.request_redraw_all();
-                return;
-            }
-            let corners = mdshared_ui::corners::Corners::from_setting(
-                settings::Settings::load().int("windowCorners", 8) as u8,
-            );
-            let Some(native) = win32::NativeWin::create(
-                &state.os_title, &resolved, draft_gen, self.dark(), corners, self.background,
-            ) else {
-                self.status = "Could not open a separate compose window.".as_warning();
-                cx.request_redraw_all();
-                return;
-            };
-            state.native = Some(native);
-        }
         self.popout = Some(state);
         self.comp.restore_answered = None;
         // Main window is free for mail again: move main-window focus off the composer cleanly.
@@ -379,10 +356,6 @@ impl Shell {
             self.selection_changed(cx);
         }
         self.paint_popout_now(cx);
-        #[cfg(all(windows, not(test)))]
-        if let Some(native) = self.popout.as_mut().and_then(|p| p.native.as_mut()) {
-            native.show(self.background, resolved.logical.maximized);
-        }
         self.arm_popout_tick(cx);
         cx.request_redraw_all();
     }
@@ -686,10 +659,6 @@ impl Shell {
         let Some(p) = self.popout.as_mut() else { return };
         p.minimized = false;
         p.flash(now, animate);
-        #[cfg(windows)]
-        if let Some(native) = p.native.as_mut() {
-            native.raise(self.background);
-        }
         self.paint_popout_now(cx);
         self.arm_popout_tick(cx);
     }
@@ -697,13 +666,6 @@ impl Shell {
     /// Destroys the popped-out OS window (if open) and saves its placement to `shell.json`.
     pub(super) fn close_popout_host(&mut self) {
         let Some(mut popout) = self.popout.take() else { return };
-        #[cfg(windows)]
-        if let Some(native) = popout.native.as_mut() {
-            if let Some(pl) = native.capture_placement() {
-                popout.placement = pl;
-            }
-            native.destroy();
-        }
         self.saved.compose_window = Some(popout.placement);
         if !self.demo { layout::save(&self.saved); }
         self.menu_popout = false;
@@ -723,10 +685,6 @@ impl Shell {
     }
 
     fn desktop_monitors_for_popout(&self, cx: &Cx<'_, Msg>) -> (Rect, Option<String>, Vec<MonitorWork>) {
-        #[cfg(all(windows, not(test)))]
-        if let Some(info) = win32::desktop_monitors_and_main(cx.window(), cx.scale()) {
-            return info;
-        }
         let scale = if cx.scale().is_finite() && cx.scale() > 0.0 { cx.scale() } else { 1.0 };
         let (mw, mh) = cx.size();
         let main_phys = Rect::new(40.0 * scale, 40.0 * scale, mw * scale, mh * scale);
@@ -802,48 +760,13 @@ impl Shell {
             if p.os_title != new_title {
                 p.os_title = new_title.clone();
                 p.dirty = true;
-                #[cfg(windows)]
-                if let Some(n) = p.native.as_mut() { n.set_title(&new_title); }
             }
             if p.dark_applied != dark {
                 p.dark_applied = dark;
                 p.dirty = true;
-                #[cfg(windows)]
-                if let Some(n) = p.native.as_mut() { n.set_dark(dark); }
             }
             if !p.dirty || p.minimized { return; }
         }
-        #[cfg(windows)]
-        {
-            let Some((w, h, scale)) = self.popout.as_ref().map(|p| (p.size.0, p.size.1, p.scale)) else { return };
-            let has_native = self.popout.as_ref().is_some_and(|p| p.native.is_some());
-            if !has_native {
-                if let Some(p) = self.popout.as_mut() { p.dirty = false; }
-                return;
-            }
-            let pw = (w * scale).round().max(1.0) as u32;
-            let ph = (h * scale).round().max(1.0) as u32;
-            let hc = cx.high_contrast();
-            let now = cx.now();
-            let animates = !self.reduced_motion(cx);
-            let mut bmp = mdshared_text::Bitmap::new(pw, ph);
-            let Some(gfx) = cx.gfx() else {
-                // Inside App::draw, cx.gfx() is held by the main Painter; schedule an immediate follow-up.
-                let _ = cx.proxy().send(Msg::PopoutDraw);
-                return;
-            };
-            let mut painter = Painter::new(&mut bmp, gfx, scale);
-            self.draw_popout_frame(&mut painter, w, h, hc, now, animates);
-            if let Some(p) = self.popout.as_mut() {
-                p.dirty = false;
-                let max_btn = p.title_layout.max_button();
-                if let Some(native) = p.native.as_mut() {
-                    native.set_max_button(max_btn, scale);
-                    native.present(bmp);
-                }
-            }
-        }
-        #[cfg(not(windows))]
         {
             let _ = cx;
             if let Some(p) = self.popout.as_mut() { p.dirty = false; }
@@ -852,22 +775,7 @@ impl Shell {
 
     /// Automation: the popout's window gets a native pointer move to `at`, or with none to where
     /// the screen's pointer rests, as Windows sends it when a window opens or closes under it.
-    #[cfg(windows)]
-    pub(super) fn native_move_popout_for_automation(&mut self, cx: &mut Cx<'_, Msg>, at: Option<(f32, f32)>) -> bool {
-        let Some(p) = self.popout.as_ref() else { return false; };
-        let Some(native) = p.native.as_ref() else { return false; };
-        native.send_mouse_move(at, p.scale);
-        self.drain_popout_events(cx);
-        true
-    }
 
-    #[cfg(windows)]
-    pub(super) fn resize_popout_for_automation(&mut self, cx: &mut Cx<'_, Msg>, w: u32, h: u32) -> bool {
-        let Some(p) = self.popout.as_ref() else { return false; };
-        let ok = p.native.as_ref().is_some_and(|native| native.resize(w, h, p.scale));
-        self.drain_popout_events(cx);
-        ok
-    }
 
     /// Draws the complete popped-out compose window (title bar + tab + subject + AI + Put back +
     /// caption buttons + composer body + composer overlays/menus/tooltips + flash ring) into `p`.
@@ -1236,11 +1144,6 @@ impl Shell {
                             p.dirty = true;
                         }
                         if hit == PopoutHit::Title {
-                            #[cfg(windows)]
-                            if let Some(n) = self.popout.as_mut().and_then(|p| p.native.as_mut()) {
-                                if clicks == 2 { n.toggle_maximize(); }
-                                else if !self.background { n.start_drag(); }
-                            }
                             let _ = clicks;
                         }
                         self.paint_popout_now(cx);
@@ -1266,12 +1169,8 @@ impl Shell {
                                     return;
                                 }
                                 PopoutHit::Caption(WinButton::Min) => {
-                                    #[cfg(windows)]
-                                    if let Some(n) = self.popout.as_mut().and_then(|p| p.native.as_mut()) { n.minimize(); }
                                 }
                                 PopoutHit::Caption(WinButton::Max) => {
-                                    #[cfg(windows)]
-                                    if let Some(n) = self.popout.as_mut().and_then(|p| p.native.as_mut()) { n.toggle_maximize(); }
                                 }
                                 PopoutHit::Title => {}
                             }
@@ -1441,41 +1340,11 @@ impl Shell {
     }
 
     fn set_popout_cursor(&mut self, cursor: Cursor) {
-        #[cfg(windows)]
-        if let Some(native) = self.popout.as_mut().and_then(|p| p.native.as_mut()) {
-            native.set_cursor(cursor);
-        }
-        #[cfg(not(windows))]
         let _ = cursor;
     }
 
     /// Drains events queued by the native compose window procedure (Windows).
     pub(super) fn drain_popout_events(&mut self, cx: &mut Cx<'_, Msg>) {
-        #[cfg(windows)]
-        {
-            for ev in win32::drain_events() {
-                match ev {
-                    win32::WinMsg::Event(e) => self.popout_event(cx, e),
-                    win32::WinMsg::FilesDropped { gen, at, paths } => {
-                        self.popout_files_dropped(cx, Some(gen), at, paths);
-                    }
-                    win32::WinMsg::State { maximized, minimized, placement } => {
-                        if let Some(p) = self.popout.as_mut() {
-                            p.maximized = maximized;
-                            p.minimized = minimized;
-                            if let Some(pl) = placement {
-                                p.placement = pl.clone();
-                                self.saved.compose_window = Some(pl);
-                                self.timers.arm(Timer::SaveLayout, cx.now());
-                            }
-                            p.dirty = true;
-                        }
-                        self.paint_popout_now(cx);
-                    }
-                }
-            }
-        }
-        #[cfg(not(windows))]
         let _ = cx;
     }
 }
@@ -1484,871 +1353,6 @@ impl Shell {
 // Windows native top-level window backend (shares the main UI thread's Win32 message pump)
 // ================================================================================================
 
-#[cfg(windows)]
-pub(super) mod win32 {
-    use super::{ComposeWindow, MonitorWork};
-    #[cfg(not(test))]
-    use super::ResolvedCompose;
-    use crate::ui::{layout, post, Msg};
-    use mdshared_text::Bitmap;
-    use mdshared_ui::cursor::Cursor;
-    use mdshared_ui::gfx::Rect;
-    use mdshared_ui::host::{Button, Event, KeyPress};
-    use mdshared_ui::keys::{KeyName, Mods};
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use winit::window::ResizeDirection;
-
-    #[cfg(not(test))]
-    use windows::core::BOOL;
-    use windows::core::{PCWSTR, w};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-    #[cfg(not(test))]
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC};
-    use windows::Win32::Graphics::Gdi::{
-        BeginPaint, EndPaint, GetDeviceCaps, GetMonitorInfoW,
-        MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetDIBitsToDevice, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HMONITOR, LOGPIXELSX, MONITORINFO,
-        MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
-    };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-        VIRTUAL_KEY, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
-        VK_F12, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-        VK_SPACE, VK_TAB, VK_UP,
-    };
-    #[cfg(not(test))]
-    use windows::Win32::UI::Shell::DragAcceptFiles;
-    use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
-    use windows::Win32::UI::WindowsAndMessaging::*;
-
-    const WM_MOUSELEAVE: u32 = 0x02A3;
-    const MDT_EFFECTIVE_DPI: i32 = 0;
-
-    #[repr(C)]
-    struct DwmMargins { left: i32, right: i32, top: i32, bottom: i32 }
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const DwmMargins) -> i32;
-    }
-
-    #[link(name = "shcore")]
-    extern "system" {
-        fn GetDpiForMonitor(hmonitor: isize, dpi_type: i32, dpi_x: *mut u32, dpi_y: *mut u32) -> i32;
-    }
-
-    const CLASS_NAME: PCWSTR = w!("mdmail.ComposeWindow");
-
-    pub(super) enum WinMsg {
-        Event(Event),
-        FilesDropped { gen: u64, at: Option<(f32, f32)>, paths: Vec<PathBuf> },
-        State { maximized: bool, minimized: bool, placement: Option<ComposeWindow> },
-    }
-
-    struct SharedWin {
-        hwnd: isize,
-        draft_gen: u64,
-        bitmap: Option<Bitmap>,
-        scale: f32,
-        size: (f32, f32),
-        maximized: bool,
-        max_btn_dev: Option<[i32; 4]>,
-        cursor: Cursor,
-        tracking_leave: bool,
-        /// The last pointer place passed on, client device pixels ([`super::fresh_pointer_move`]).
-        last_move: Option<(i32, i32)>,
-        background: bool,
-        high_surrogate: Option<u16>,
-    }
-
-    thread_local! {
-        static CLASS_REGISTERED: RefCell<bool> = const { RefCell::new(false) };
-        static EVENTS: RefCell<VecDeque<WinMsg>> = const { RefCell::new(VecDeque::new()) };
-        static ACTIVE: RefCell<Option<SharedWin>> = const { RefCell::new(None) };
-    }
-
-    static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
-
-    fn push_msg(msg: WinMsg) {
-        EVENTS.with(|q| q.borrow_mut().push_back(msg));
-        if !WAKE_PENDING.swap(true, Ordering::AcqRel) {
-            post::post(Msg::PopoutEvents);
-        }
-    }
-
-    pub(super) fn drain_events() -> Vec<WinMsg> {
-        WAKE_PENDING.store(false, Ordering::Release);
-        EVENTS.with(|q| q.borrow_mut().drain(..).collect())
-    }
-
-    fn monitor_info(mon: HMONITOR, fallback_scale: f32) -> Option<MonitorWork> {
-        unsafe {
-            let mut mi = MONITORINFOEXW::default();
-            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-            if !GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut _).as_bool() {
-                return None;
-            }
-            let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
-            let id = String::from_utf16_lossy(&mi.szDevice[..len]);
-            let mut dx = 96u32;
-            let mut dy = 96u32;
-            let scale = if GetDpiForMonitor(mon.0 as isize, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx > 0 {
-                (dx as f32 / 96.0).max(0.5)
-            } else if fallback_scale.is_finite() && fallback_scale > 0.0 {
-                fallback_scale
-            } else {
-                1.0
-            };
-            let r = mi.monitorInfo.rcWork;
-            Some(MonitorWork {
-                id,
-                work_phys: Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32),
-                scale,
-            })
-        }
-    }
-
-    #[cfg(not(test))]
-    unsafe extern "system" fn enum_monitor_cb(mon: HMONITOR, _hdc: HDC, _rect: *mut RECT, data: LPARAM) -> BOOL {
-        let out = &mut *(data.0 as *mut Vec<MonitorWork>);
-        if let Some(info) = monitor_info(mon, 1.0) {
-            out.push(info);
-        }
-        BOOL(1)
-    }
-
-    /// Reads the main window's physical desktop rect, its monitor identity, and all active
-    /// monitors' physical work areas + per-monitor DPI scales.
-    #[cfg(not(test))]
-    pub(super) fn desktop_monitors_and_main(
-        window: &winit::window::Window,
-        fallback_scale: f32,
-    ) -> Option<(Rect, Option<String>, Vec<MonitorWork>)> {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Ok(handle) = window.window_handle() else { return None };
-        let RawWindowHandle::Win32(h) = handle.as_raw() else { return None };
-        let hwnd = HWND(h.hwnd.get() as *mut _);
-        unsafe {
-            let mut wr = RECT::default();
-            GetWindowRect(hwnd, &mut wr).ok()?;
-            let main_phys = Rect::new(
-                wr.left as f32,
-                wr.top as f32,
-                (wr.right - wr.left) as f32,
-                (wr.bottom - wr.top) as f32,
-            );
-            let main_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let main_id = monitor_info(main_mon, fallback_scale).map(|m| m.id);
-            let mut monitors = Vec::<MonitorWork>::new();
-            let _ = EnumDisplayMonitors(
-                None,
-                None,
-                Some(enum_monitor_cb),
-                LPARAM(&mut monitors as *mut Vec<MonitorWork> as isize),
-            );
-            if monitors.is_empty() {
-                if let Some(info) = monitor_info(main_mon, fallback_scale) {
-                    monitors.push(info);
-                }
-            }
-            Some((main_phys, main_id, monitors))
-        }
-    }
-
-    pub(super) struct NativeWin {
-        hwnd: HWND,
-    }
-
-    impl NativeWin {
-        #[cfg(not(test))]
-        pub(super) fn create(
-            title: &str, resolved: &ResolvedCompose, draft_gen: u64, dark: bool,
-            corners: mdshared_ui::corners::Corners, background: bool,
-        ) -> Option<Self> {
-            let scale = if resolved.scale.is_finite() && resolved.scale > 0.0 { resolved.scale } else { 1.0 };
-            unsafe {
-                ensure_class()?;
-                let ex_style = WS_EX_APPWINDOW | if background { WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) };
-                let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
-                let wide_title = wide(title);
-                let hwnd = CreateWindowExW(
-                    ex_style,
-                    CLASS_NAME,
-                    PCWSTR(wide_title.as_ptr()),
-                    style,
-                    resolved.phys_x, resolved.phys_y, resolved.phys_w, resolved.phys_h,
-                    None, None, None, None,
-                ).ok()?;
-
-                // Rounded corners on Win 11 + drop shadow via 1 px DWM top margin + dark frame mode
-                mdshared_ui::corners::set_window_corners(hwnd.0 as isize, corners);
-                let margins = DwmMargins { left: 0, right: 0, top: 1, bottom: 0 };
-                let _ = DwmExtendFrameIntoClientArea(hwnd.0 as isize, &margins);
-                set_dark_hwnd(hwnd, dark);
-                DragAcceptFiles(hwnd, true);
-                set_window_icon(hwnd);
-
-                ACTIVE.with(|slot| {
-                    *slot.borrow_mut() = Some(SharedWin {
-                        hwnd: hwnd.0 as isize,
-                        draft_gen,
-                        bitmap: None,
-                        scale,
-                        size: (resolved.logical.w, resolved.logical.h),
-                        maximized: resolved.logical.maximized,
-                        max_btn_dev: None,
-                        cursor: Cursor::Default,
-                        tracking_leave: false,
-                        last_move: None,
-                        background,
-                        high_surrogate: None,
-                    });
-                });
-                Some(Self { hwnd })
-            }
-        }
-
-        pub(super) fn show(&mut self, background: bool, maximized: bool) {
-            unsafe {
-                let cmd = match (background, maximized) {
-                    (true, _) => SW_SHOWNOACTIVATE,
-                    (false, true) => SW_SHOWMAXIMIZED,
-                    (false, false) => SW_SHOW,
-                };
-                let _ = ShowWindow(self.hwnd, cmd);
-                if !background {
-                    let _ = SetForegroundWindow(self.hwnd);
-                    let _ = SetFocus(Some(self.hwnd));
-                }
-            }
-        }
-
-        pub(super) fn raise(&mut self, background: bool) {
-            unsafe {
-                if IsIconic(self.hwnd).as_bool() {
-                    let _ = ShowWindow(self.hwnd, if background { SW_SHOWNOACTIVATE } else { SW_RESTORE });
-                } else {
-                    let _ = ShowWindow(self.hwnd, if background { SW_SHOWNOACTIVATE } else { SW_SHOW });
-                }
-                if !background {
-                    let _ = SetForegroundWindow(self.hwnd);
-                    let _ = SetFocus(Some(self.hwnd));
-                }
-            }
-        }
-
-        pub(super) fn set_title(&mut self, title: &str) {
-            let w = wide(title);
-            unsafe { let _ = SetWindowTextW(self.hwnd, PCWSTR(w.as_ptr())); }
-        }
-
-        pub(super) fn set_dark(&mut self, dark: bool) {
-            unsafe { set_dark_hwnd(self.hwnd, dark); }
-        }
-
-        pub(super) fn resize(&self, w: u32, h: u32, scale: f32) -> bool {
-            let (w, h) = ((w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32);
-            unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok() }
-        }
-
-        /// Automation: a WM_MOUSEMOVE through the window procedure (so a repeat at the last place
-        /// is dropped there, as a real one is), to the logical point `at`, or with none to where
-        /// the screen's pointer rests (what Windows sends on its own when a window opens or closes
-        /// under it).
-        pub(super) fn send_mouse_move(&self, at: Option<(f32, f32)>, scale: f32) {
-            let (px, py) = match at {
-                Some((x, y)) => ((x * scale).round() as i32, (y * scale).round() as i32),
-                None => unsafe {
-                    let mut pt = POINT::default();
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = ScreenToClient(self.hwnd, &mut pt);
-                    (pt.x, pt.y)
-                },
-            };
-            let lp = ((u32::from(py as i16 as u16) << 16) | u32::from(px as i16 as u16)) as isize;
-            unsafe { let _ = SendMessageW(self.hwnd, WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(lp))); }
-        }
-
-        pub(super) fn set_max_button(&mut self, rect: Option<Rect>, scale: f32) {
-            let dev = rect.map(|r| [
-                (r.x * scale).floor() as i32,
-                (r.y * scale).floor() as i32,
-                (r.right() * scale).ceil() as i32,
-                (r.bottom() * scale).ceil() as i32,
-            ]);
-            ACTIVE.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    if s.hwnd == self.hwnd.0 as isize { s.max_btn_dev = dev; }
-                }
-            });
-        }
-
-        pub(super) fn set_cursor(&mut self, cursor: Cursor) {
-            ACTIVE.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    if s.hwnd == self.hwnd.0 as isize && s.cursor != cursor {
-                        s.cursor = cursor;
-                        unsafe { apply_cursor(cursor); }
-                    }
-                }
-            });
-        }
-
-        pub(super) fn present(&mut self, bmp: Bitmap) {
-            ACTIVE.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    if s.hwnd == self.hwnd.0 as isize {
-                        s.bitmap = Some(bmp);
-                    }
-                }
-            });
-            unsafe {
-                let hdc = windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd));
-                if !hdc.is_invalid() {
-                    blit_current(hdc, self.hwnd.0 as isize);
-                    windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), hdc);
-                }
-            }
-        }
-
-        pub(super) fn minimize(&mut self) {
-            unsafe { let _ = ShowWindow(self.hwnd, SW_MINIMIZE); }
-        }
-
-        pub(super) fn toggle_maximize(&mut self) {
-            unsafe {
-                let cmd = if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
-                let _ = ShowWindow(self.hwnd, cmd);
-            }
-        }
-
-        pub(super) fn start_drag(&mut self) {
-            unsafe {
-                let _ = ReleaseCapture();
-                let _ = SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
-            }
-        }
-
-        pub(super) fn capture_placement(&self) -> Option<ComposeWindow> {
-            capture_hwnd_placement(self.hwnd)
-        }
-
-        pub(super) fn destroy(&mut self) {
-            ACTIVE.with(|slot| {
-                if slot.borrow().as_ref().is_some_and(|s| s.hwnd == self.hwnd.0 as isize) {
-                    *slot.borrow_mut() = None;
-                }
-            });
-            unsafe { let _ = DestroyWindow(self.hwnd); }
-        }
-    }
-
-    impl Drop for NativeWin {
-        fn drop(&mut self) {
-            ACTIVE.with(|slot| {
-                if slot.borrow().as_ref().is_some_and(|s| s.hwnd == self.hwnd.0 as isize) {
-                    *slot.borrow_mut() = None;
-                }
-            });
-            unsafe {
-                if IsWindow(Some(self.hwnd)).as_bool() {
-                    let _ = DestroyWindow(self.hwnd);
-                }
-            }
-        }
-    }
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    unsafe fn set_dark_hwnd(hwnd: HWND, dark: bool) {
-        let on: i32 = i32::from(dark);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &on as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-    }
-
-    unsafe fn set_window_icon(hwnd: HWND) {
-        let png = include_bytes!("../../../packaging/icons/mdmail-64.png");
-        if let Ok(icon) = CreateIconFromResourceEx(png, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR) {
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
-        }
-    }
-
-    unsafe fn ensure_class() -> Option<()> {
-        let done = CLASS_REGISTERED.with(|c| *c.borrow());
-        if done { return Some(()); }
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_DBLCLKS,
-            lpfnWndProc: Some(wndproc),
-            lpszClassName: CLASS_NAME,
-            ..Default::default()
-        };
-        if RegisterClassExW(&wc) == 0 {
-            return None;
-        }
-        CLASS_REGISTERED.with(|c| *c.borrow_mut() = true);
-        Some(())
-    }
-
-    unsafe fn apply_cursor(cursor: Cursor) {
-        let id = match cursor {
-            Cursor::Text => IDC_IBEAM,
-            Cursor::Hand => IDC_HAND,
-            Cursor::ResizeEw => IDC_SIZEWE,
-            Cursor::ResizeNs => IDC_SIZENS,
-            Cursor::ResizeNwse => IDC_SIZENWSE,
-            Cursor::ResizeNesw => IDC_SIZENESW,
-            _ => IDC_ARROW,
-        };
-        if let Ok(h) = LoadCursorW(None, id) {
-            SetCursor(Some(h));
-        }
-    }
-
-    unsafe fn blit_current(hdc: windows::Win32::Graphics::Gdi::HDC, hwnd_id: isize) {
-        ACTIVE.with(|slot| {
-            let borrow = slot.borrow();
-            let Some(s) = borrow.as_ref().filter(|s| s.hwnd == hwnd_id) else { return };
-            let Some(bmp) = s.bitmap.as_ref() else { return };
-            if bmp.width == 0 || bmp.height == 0 { return; }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: bmp.width as i32,
-                    // Negative height = top-down DIB matching mdshared_text::Bitmap row order.
-                    biHeight: -(bmp.height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            SetDIBitsToDevice(
-                hdc,
-                0, 0,
-                bmp.width, bmp.height,
-                0, 0,
-                0, bmp.height,
-                bmp.pixels.as_ptr() as *const _,
-                &bmi,
-                DIB_RGB_COLORS,
-            );
-        });
-    }
-
-    fn capture_hwnd_placement(hwnd: HWND) -> Option<ComposeWindow> {
-        let fallback_scale = ACTIVE.with(|slot| slot.borrow().as_ref().map(|s| s.scale)).unwrap_or(1.0).max(0.5);
-        unsafe {
-            let maximized = IsZoomed(hwnd).as_bool();
-            let minimized = IsIconic(hwnd).as_bool();
-            // `GetWindowRect` gives true physical screen coordinates when normal; when maximized or
-            // minimized, `GetWindowPlacement`'s `rcNormalPosition` is offset by the primary
-            // monitor's work-area origin.
-            let r = if !maximized && !minimized {
-                let mut r = RECT::default();
-                GetWindowRect(hwnd, &mut r).ok()?;
-                r
-            } else {
-                let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-                if GetWindowPlacement(hwnd, &mut wp).is_ok() {
-                    let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-                    let (ox, oy) = monitor_info(primary, fallback_scale)
-                        .map(|m| (m.work_phys.x as i32, m.work_phys.y as i32))
-                        .unwrap_or((0, 0));
-                    RECT {
-                        left: wp.rcNormalPosition.left + ox,
-                        top: wp.rcNormalPosition.top + oy,
-                        right: wp.rcNormalPosition.right + ox,
-                        bottom: wp.rcNormalPosition.bottom + oy,
-                    }
-                } else {
-                    let mut r = RECT::default();
-                    GetWindowRect(hwnd, &mut r).ok()?;
-                    r
-                }
-            };
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let info = monitor_info(mon, fallback_scale);
-            let (monitor, origin_x, origin_y, scale) = match info {
-                Some(m) => (Some(m.id), m.work_phys.x, m.work_phys.y, m.scale),
-                None => (None, 0.0, 0.0, fallback_scale),
-            };
-            let w = ((r.right - r.left) as f32 / scale).max(layout::COMPOSE_MIN.0).round();
-            let h = ((r.bottom - r.top) as f32 / scale).max(layout::COMPOSE_MIN.1).round();
-            Some(ComposeWindow {
-                monitor,
-                x: ((r.left as f32 - origin_x) / scale).round() as i32,
-                y: ((r.top as f32 - origin_y) / scale).round() as i32,
-                w, h, maximized,
-            })
-        }
-    }
-
-    fn current_mods() -> Mods {
-        unsafe {
-            let down = |vk: VIRTUAL_KEY| (GetKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0;
-            Mods {
-                ctrl: down(VK_CONTROL),
-                shift: down(VK_SHIFT),
-                alt: down(VK_MENU),
-                control: false,
-            }
-        }
-    }
-
-    fn vk_to_keyname(vk: u16) -> Option<KeyName> {
-        let v = VIRTUAL_KEY(vk);
-        Some(match v {
-            VK_BACK => KeyName::Backspace,
-            VK_TAB => KeyName::Tab,
-            VK_RETURN => KeyName::Enter,
-            VK_ESCAPE => KeyName::Escape,
-            VK_SPACE => KeyName::Space,
-            VK_PRIOR => KeyName::PageUp,
-            VK_NEXT => KeyName::PageDown,
-            VK_END => KeyName::End,
-            VK_HOME => KeyName::Home,
-            VK_LEFT => KeyName::Left,
-            VK_UP => KeyName::Up,
-            VK_RIGHT => KeyName::Right,
-            VK_DOWN => KeyName::Down,
-            VK_DELETE => KeyName::Delete,
-            _ if (VK_F1.0..=VK_F12.0).contains(&vk) => KeyName::F((vk - VK_F1.0 + 1) as u8),
-            _ if (b'A' as u16..=b'Z' as u16).contains(&vk) => KeyName::Char((vk as u8 as char).to_ascii_lowercase()),
-            _ if (b'0' as u16..=b'9' as u16).contains(&vk) => KeyName::Char(vk as u8 as char),
-            _ => return None,
-        })
-    }
-
-    /// A move of the popout `hid` to `at` (client device pixels) is a new place, not a repeat
-    /// Windows sent on its own ([`super::fresh_pointer_move`]).
-    fn fresh_move(hid: isize, at: (i32, i32)) -> bool {
-        ACTIVE.with(|slot| {
-            slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid).is_none_or(|s| super::fresh_pointer_move(&mut s.last_move, at))
-        })
-    }
-
-    fn lp_point(lparam: LPARAM) -> (i32, i32) {
-        let l = lparam.0 as u32;
-        (i32::from(l as u16 as i16), i32::from((l >> 16) as u16 as i16))
-    }
-
-    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let hid = hwnd.0 as isize;
-        let scale = ACTIVE.with(|slot| slot.borrow().as_ref().filter(|s| s.hwnd == hid).map(|s| s.scale)).unwrap_or(1.0);
-
-        match msg {
-            WM_ERASEBKGND => return LRESULT(1),
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT::default();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                if !hdc.is_invalid() {
-                    blit_current(hdc, hid);
-                }
-                let _ = EndPaint(hwnd, &ps);
-                return LRESULT(0);
-            }
-            WM_NCCALCSIZE => {
-                if wparam.0 != 0 && IsZoomed(hwnd).as_bool() {
-                    let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
-                    if !params.is_null() {
-                        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                        if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                            (*params).rgrc[0] = mi.rcWork;
-                        }
-                    }
-                }
-                return LRESULT(0);
-            }
-            WM_GETMINMAXINFO => {
-                let mmi = lparam.0 as *mut MINMAXINFO;
-                if !mmi.is_null() {
-                    (*mmi).ptMinTrackSize.x = (layout::COMPOSE_MIN.0 * scale).round() as i32;
-                    (*mmi).ptMinTrackSize.y = (layout::COMPOSE_MIN.1 * scale).round() as i32;
-                }
-                return LRESULT(0);
-            }
-            WM_NCHITTEST => {
-                let (sx, sy) = lp_point(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let (lw, lh, maximized, max_btn) = ACTIVE.with(|slot| {
-                    slot.borrow().as_ref().filter(|s| s.hwnd == hid)
-                        .map(|s| (s.size.0, s.size.1, s.maximized, s.max_btn_dev))
-                        .unwrap_or((640.0, 640.0, false, None))
-                });
-                let (lx, ly) = (pt.x as f32 / scale, pt.y as f32 / scale);
-                if !maximized {
-                    if let Some(dir) = mdshared_ui::window::edge_at(lx, ly, lw, lh) {
-                        let ht = match dir {
-                            ResizeDirection::NorthWest => HTTOPLEFT,
-                            ResizeDirection::NorthEast => HTTOPRIGHT,
-                            ResizeDirection::SouthWest => HTBOTTOMLEFT,
-                            ResizeDirection::SouthEast => HTBOTTOMRIGHT,
-                            ResizeDirection::West => HTLEFT,
-                            ResizeDirection::East => HTRIGHT,
-                            ResizeDirection::North => HTTOP,
-                            ResizeDirection::South => HTBOTTOM,
-                        };
-                        return LRESULT(ht as isize);
-                    }
-                }
-                if let Some(mb) = max_btn {
-                    if pt.x >= mb[0] && pt.x < mb[2] && pt.y >= mb[1] && pt.y < mb[3] {
-                        return LRESULT(HTMAXBUTTON as isize);
-                    }
-                }
-                return LRESULT(HTCLIENT as isize);
-            }
-            WM_NCMOUSEMOVE => {
-                let (sx, sy) = lp_point(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                if fresh_move(hid, (pt.x, pt.y)) {
-                    push_msg(WinMsg::Event(Event::PointerMove { x: pt.x as f32 / scale, y: pt.y as f32 / scale }));
-                }
-                return LRESULT(0);
-            }
-            WM_NCLBUTTONDOWN if wparam.0 == HTMAXBUTTON as usize => {
-                let (sx, sy) = lp_point(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                push_msg(WinMsg::Event(Event::Press {
-                    x: pt.x as f32 / scale, y: pt.y as f32 / scale, button: Button::Left, clicks: 1,
-                }));
-                return LRESULT(0);
-            }
-            WM_NCLBUTTONUP if wparam.0 == HTMAXBUTTON as usize => {
-                let (sx, sy) = lp_point(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                push_msg(WinMsg::Event(Event::Release {
-                    x: pt.x as f32 / scale, y: pt.y as f32 / scale, button: Button::Left,
-                }));
-                return LRESULT(0);
-            }
-            WM_MOUSEACTIVATE => {
-                let bg = ACTIVE.with(|slot| slot.borrow().as_ref().filter(|s| s.hwnd == hid).is_some_and(|s| s.background));
-                if bg { return LRESULT(MA_NOACTIVATE as isize); }
-            }
-            WM_SETCURSOR => {
-                let hit = (lparam.0 & 0xffff) as u32;
-                if hit == HTCLIENT {
-                    let cur = ACTIVE.with(|slot| slot.borrow().as_ref().filter(|s| s.hwnd == hid).map(|s| s.cursor)).unwrap_or(Cursor::Default);
-                    apply_cursor(cur);
-                    return LRESULT(1);
-                }
-            }
-            WM_MOUSEMOVE => {
-                let need_track = ACTIVE.with(|slot| {
-                    slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid).is_some_and(|s| {
-                        let need = !s.tracking_leave;
-                        s.tracking_leave = true;
-                        need
-                    })
-                });
-                if need_track {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = TrackMouseEvent(&mut tme);
-                }
-                let (px, py) = lp_point(lparam);
-                if fresh_move(hid, (px, py)) {
-                    push_msg(WinMsg::Event(Event::PointerMove { x: px as f32 / scale, y: py as f32 / scale }));
-                }
-                return LRESULT(0);
-            }
-            WM_MOUSELEAVE => {
-                ACTIVE.with(|slot| {
-                    if let Some(s) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid) { s.tracking_leave = false; }
-                });
-                push_msg(WinMsg::Event(Event::PointerLeave));
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                let (px, py) = lp_point(lparam);
-                let bg = ACTIVE.with(|slot| slot.borrow().as_ref().filter(|s| s.hwnd == hid).is_some_and(|s| s.background));
-                if !bg { let _ = SetFocus(Some(hwnd)); }
-                let clicks = if msg == WM_LBUTTONDBLCLK { 2 } else { 1 };
-                push_msg(WinMsg::Event(Event::Press {
-                    x: px as f32 / scale, y: py as f32 / scale, button: Button::Left, clicks,
-                }));
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let (px, py) = lp_point(lparam);
-                push_msg(WinMsg::Event(Event::Release { x: px as f32 / scale, y: py as f32 / scale, button: Button::Left }));
-                return LRESULT(0);
-            }
-            WM_RBUTTONDOWN => {
-                let (px, py) = lp_point(lparam);
-                push_msg(WinMsg::Event(Event::Press {
-                    x: px as f32 / scale, y: py as f32 / scale, button: Button::Right, clicks: 1,
-                }));
-                return LRESULT(0);
-            }
-            WM_RBUTTONUP => {
-                let (px, py) = lp_point(lparam);
-                push_msg(WinMsg::Event(Event::Release { x: px as f32 / scale, y: py as f32 / scale, button: Button::Right }));
-                return LRESULT(0);
-            }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
-                let mods = current_mods();
-                let dy = delta * mdshared_ui::host::WHEEL_LINE;
-                let (dx, dy) = if mods.shift { (dy, 0.0) } else { (0.0, dy) };
-                push_msg(WinMsg::Event(Event::Wheel { dx, dy, precise: false }));
-                return LRESULT(0);
-            }
-            WM_MOUSEHWHEEL => {
-                let delta = ((wparam.0 >> 16) as u16 as i16) as f32 / 120.0;
-                push_msg(WinMsg::Event(Event::Wheel { dx: -delta * mdshared_ui::host::WHEEL_LINE, dy: 0.0, precise: false }));
-                return LRESULT(0);
-            }
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let vk = (wparam.0 & 0xffff) as u16;
-                let repeat = (lparam.0 & (1 << 30)) != 0;
-                let mods = current_mods();
-                if VIRTUAL_KEY(vk) == VK_APPS {
-                    push_msg(WinMsg::Event(Event::MenuKey { mods, repeat }));
-                    return LRESULT(0);
-                }
-                if let Some(name) = vk_to_keyname(vk) {
-                    if !(mods.alt && name == KeyName::F(4)) {
-                        push_msg(WinMsg::Event(Event::Key(KeyPress { name: Some(name), mods, text: None, repeat })));
-                        return LRESULT(0);
-                    }
-                }
-            }
-            WM_CHAR => {
-                let unit = (wparam.0 & 0xffff) as u16;
-                // Control chars (Enter, Tab, Backspace, Escape, Ctrl+letters) are handled via WM_KEYDOWN.
-                if unit >= 0x20 && unit != 0x7f {
-                    let ch = if (0xD800..=0xDBFF).contains(&unit) {
-                        ACTIVE.with(|slot| {
-                            if let Some(s) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid) { s.high_surrogate = Some(unit); }
-                        });
-                        None
-                    } else if (0xDC00..=0xDFFF).contains(&unit) {
-                        let hi = ACTIVE.with(|slot| {
-                            slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid).and_then(|s| s.high_surrogate.take())
-                        });
-                        hi.and_then(|h| char::decode_utf16([h, unit]).next().and_then(Result::ok))
-                    } else {
-                        ACTIVE.with(|slot| {
-                            if let Some(s) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid) { s.high_surrogate = None; }
-                        });
-                        char::from_u32(u32::from(unit))
-                    };
-                    if let Some(c) = ch {
-                        push_msg(WinMsg::Event(Event::Text(c.to_string())));
-                    }
-                }
-                return LRESULT(0);
-            }
-            WM_SETFOCUS => {
-                push_msg(WinMsg::Event(Event::Focus(true)));
-                return LRESULT(0);
-            }
-            WM_KILLFOCUS => {
-                push_msg(WinMsg::Event(Event::Focus(false)));
-                return LRESULT(0);
-            }
-            WM_SIZE => {
-                let w = (lparam.0 & 0xffff) as u32;
-                let h = ((lparam.0 >> 16) & 0xffff) as u32;
-                let minimized = wparam.0 == SIZE_MINIMIZED as usize || w == 0 || h == 0;
-                let maximized = wparam.0 == SIZE_MAXIMIZED as usize;
-                let (lw, lh) = (w as f32 / scale, h as f32 / scale);
-                ACTIVE.with(|slot| {
-                    if let Some(s) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid) {
-                        s.maximized = maximized;
-                        if !minimized { s.size = (lw, lh); }
-                    }
-                });
-                let placement = if minimized { None } else { capture_hwnd_placement(hwnd) };
-                push_msg(WinMsg::State { maximized, minimized, placement });
-                if !minimized {
-                    push_msg(WinMsg::Event(Event::Resize { w: lw, h: lh }));
-                }
-                return LRESULT(0);
-            }
-            WM_EXITSIZEMOVE => {
-                let placement = capture_hwnd_placement(hwnd);
-                let maximized = IsZoomed(hwnd).as_bool();
-                let minimized = IsIconic(hwnd).as_bool();
-                push_msg(WinMsg::State { maximized, minimized, placement });
-                return LRESULT(0);
-            }
-            WM_DPICHANGED => {
-                let dpi = (wparam.0 & 0xffff) as f32;
-                let new_scale = (dpi / 96.0).max(0.5);
-                ACTIVE.with(|slot| {
-                    if let Some(s) = slot.borrow_mut().as_mut().filter(|s| s.hwnd == hid) { s.scale = new_scale; }
-                });
-                let suggested = lparam.0 as *const RECT;
-                if !suggested.is_null() {
-                    let r = *suggested;
-                    let _ = SetWindowPos(
-                        hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
-                push_msg(WinMsg::Event(Event::Scale(new_scale)));
-                return LRESULT(0);
-            }
-            WM_DROPFILES => {
-                let hdrop = HDROP(wparam.0 as *mut _);
-                let mut point = POINT::default();
-                let in_client = DragQueryPoint(hdrop, &mut point).as_bool();
-                let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
-                let mut paths = Vec::with_capacity(count as usize);
-                for i in 0..count {
-                    let len = DragQueryFileW(hdrop, i, None);
-                    if len > 0 {
-                        let mut buf = vec![0u16; len as usize + 1];
-                        let n = DragQueryFileW(hdrop, i, Some(&mut buf));
-                        if n > 0 {
-                            paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])));
-                        }
-                    }
-                }
-                DragFinish(hdrop);
-                if !paths.is_empty() {
-                    let (gen, scale) = ACTIVE.with(|slot| slot.borrow().as_ref().map(|s| (s.draft_gen, s.scale)).unwrap_or((0, 1.0)));
-                    let at = in_client.then_some((point.x as f32 / scale, point.y as f32 / scale));
-                    push_msg(WinMsg::FilesDropped { gen, at, paths });
-                }
-                return LRESULT(0);
-            }
-            WM_CLOSE => {
-                // Handled by Shell::compose_close so drafts save cleanly before destroying the HWND.
-                push_msg(WinMsg::Event(Event::CloseRequested));
-                return LRESULT(0);
-            }
-            _ => {}
-        }
-        let _ = (GetDeviceCaps, LOGPIXELSX);
-        DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
-}
 
 #[cfg(test)]
 mod tests {

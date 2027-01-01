@@ -3953,7 +3953,6 @@ impl Shell {
         self.exit_counting(cx, false);
     }
 
-    #[cfg(unix)]
     pub(crate) fn quit_for_update(&mut self, cx: &mut Cx<'_, Msg>) {
         self.quit_after_update(cx);
     }
@@ -3974,7 +3973,6 @@ impl Shell {
     }
 
     fn stop_quit(&mut self) {
-        #[cfg(unix)]
         crate::updater::cancel_restart();
         self.comp.quitting = false;
         self.timers.cancel(Timer::QuitWait);
@@ -4170,27 +4168,9 @@ impl Shell {
             "popout-screenshot" if self.demo && crate::automation::enabled() => {
                 self.screenshot_popout(cx, arg).map_or_else(|err| format!("error {err}"), |()| "ok".into())
             }
-            #[cfg(windows)]
-            "popout-resize" if self.demo && crate::automation::enabled() && self.composer_popped_out() => {
-                let Some((w, h)) = arg.split_once(' ').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) else {
-                    return "usage: composer popout-resize W H".into();
-                };
-                if !(520..=1920).contains(&w) || !(480..=1080).contains(&h) { return "error invalid compose size".into(); }
-                if self.resize_popout_for_automation(cx, w, h) { "ok".into() } else { "error resize compose window".into() }
-            }
             // `popout-native-move [X Y]`: a native WM_MOUSEMOVE to the popout at X Y, or with none
             // where the screen's pointer rests (as Windows sends when a window opens or closes
             // under it); a repeat at the last place is dropped
-            #[cfg(windows)]
-            "popout-native-move" if self.demo && crate::automation::enabled() && self.composer_popped_out() => {
-                let parts: Vec<f32> = arg.split_whitespace().filter_map(|s| s.parse().ok()).collect();
-                let at = match (arg.split_whitespace().count(), parts.as_slice()) {
-                    (0, _) => None,
-                    (2, &[x, y]) => Some((x, y)),
-                    _ => return "usage: composer popout-native-move [X Y]".into(),
-                };
-                if self.native_move_popout_for_automation(cx, at) { "ok".into() } else { "error no popout window".into() }
-            }
             "popout-key" if self.demo && crate::automation::enabled() => {
                 let Some(chord) = mdshared_ui::keys::parse(arg) else { return "error unknown key".into(); };
                 let text = match chord.key { KeyName::Char(c) => Some(c.to_string()), _ => None };

@@ -12,7 +12,6 @@
 //! | folders              | %APPDATA% / %LOCALAPPDATA%              | $XDG_CONFIG_HOME / $XDG_DATA_HOME                  |
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "macos")]
 pub mod dns;
 pub mod unix_instance;
 pub mod macos;
@@ -36,17 +35,8 @@ fn app_config_dir() -> PathBuf {
     // a test process never writes to the user's real folders: its own throwaway root
     #[cfg(test)]
     { return test_root().join("config"); }
-    #[cfg(all(not(test), windows))]
-    {
-        let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-        PathBuf::from(base).join("mdmail")
-    }
     #[cfg(all(not(test), target_os = "macos"))]
     { macos_dir("Application Support") }
-    #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
-    {
-        xdg_dir("XDG_CONFIG_HOME", ".config").join("mdmail")
-    }
 }
 
 /// A fresh root for each unit-test process, even when the operating system reuses a PID.
@@ -66,17 +56,8 @@ fn test_root() -> &'static PathBuf {
 pub fn data_dir() -> PathBuf {
     #[cfg(test)]
     { return test_root().join("data"); }
-    #[cfg(all(not(test), windows))]
-    {
-        let base = std::env::var("LOCALAPPDATA").or_else(|_| std::env::var("APPDATA")).unwrap_or_else(|_| ".".into());
-        PathBuf::from(base).join("mdmail")
-    }
     #[cfg(all(not(test), target_os = "macos"))]
     { macos_dir("Caches") }
-    #[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
-    {
-        xdg_dir("XDG_DATA_HOME", ".local/share").join("mdmail")
-    }
 }
 
 // ---- what belongs to one profile, outside the config folder ----
@@ -112,8 +93,6 @@ pub fn print_file_for(profile: &str, temp: &Path) -> PathBuf {
 pub fn webview_dir() -> PathBuf { webview_dir_for(crate::profile::current(), &data_dir()) }
 
 /// The name a cleared WebView profile is moved to before it is deleted (`EBWebView.old-<pid>`).
-#[cfg(windows)]
-const OLD_WEBVIEW_PREFIX: &str = "EBWebView.old-";
 
 /// Windows, at start, before the first view is made: the WebView2 browsing data of mdmail's own
 /// WebView folder `dir` (a `webview-v6` folder, [`webview_dir`]) is set aside, so cookies and
@@ -124,31 +103,9 @@ const OLD_WEBVIEW_PREFIX: &str = "EBWebView.old-";
 /// first mdmail of the profile. The folder is moved in one step (a move fails while any file in
 /// it is open, so it is never half taken); [`remove_old_webview_profiles`] deletes it. The
 /// folder set aside, or None when nothing was done. Never fails the start.
-#[cfg(windows)]
-pub fn clear_webview_profile(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::OpenOptionsExt;
-    if !dir.is_absolute() || dir.file_name().is_none_or(|n| n != "webview-v6") { return None; }
-    let eb = dir.join("EBWebView");
-    if !eb.is_dir() { return None; }
-    // a running WebView2 keeps its `lockfile` open without sharing
-    let lock = eb.join("lockfile");
-    if lock.exists() && std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&lock).is_err() { return None; }
-    let old = dir.join(format!("{OLD_WEBVIEW_PREFIX}{}", std::process::id()));
-    if old.exists() { let _ = std::fs::remove_dir_all(&old); }
-    std::fs::rename(&eb, &old).ok().map(|_| old)
-}
 
 /// Deletes the WebView profiles [`clear_webview_profile`] set aside in `dir`, this start's and
 /// any an earlier start could not finish. Nothing uses them: errors are left for the next start.
-#[cfg(windows)]
-pub fn remove_old_webview_profiles(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        if e.file_name().to_string_lossy().starts_with(OLD_WEBVIEW_PREFIX) && e.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
-    }
-}
 
 /// This process's folder for files opened from mail.
 pub fn mail_temp_dir() -> PathBuf { temp_folder_for(crate::profile::current(), &std::env::temp_dir()) }
@@ -158,44 +115,24 @@ fn macos_dir(folder: &str) -> PathBuf {
     std::env::home_dir().expect("macOS user home directory").join("Library").join(folder).join("mdmail")
 }
 
-#[cfg(all(not(test), not(any(windows, target_os = "macos"))))]
-fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
-    match std::env::var(var) {
-        Ok(v) if v.starts_with('/') => PathBuf::from(v),
-        _ => PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(fallback),
-    }
-}
 
 /// Where secrets are kept, for setting descriptions.
 /// Whether this is the only mdmail running in this session (Windows: a named mutex held
 /// until exit). Elsewhere always true for now.
 pub fn first_instance() -> bool {
-    #[cfg(windows)]
-    { win::first_instance() }
-    #[cfg(unix)]
     { unix_instance::first_instance() }
-    #[cfg(not(any(unix, windows)))]
-    { true }
 }
 
 /// Windows: write to the console of the process that started this one, when it has one (a GUI-
 /// subsystem exe has none of its own, and no console window opens). Elsewhere stdout is there.
 pub fn attach_parent_console() {
-    #[cfg(windows)]
-    // SAFETY: AttachConsole has no preconditions; failure (no parent console) leaves stdout unset
-    unsafe { let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS); }
 }
 
 /// Whether this is the first mdmail of this profile to start (Windows: decided by the
 /// profile's own mutex, so a second instance of another profile does not count). Elsewhere
 /// always true for now.
 pub fn first_of_profile() -> bool {
-    #[cfg(windows)]
-    { win::first_of_profile() }
-    #[cfg(unix)]
     { unix_instance::first_of_profile() }
-    #[cfg(not(any(unix, windows)))]
-    { true }
 }
 
 /// Live, at the moment of asking: is another mdmail process of this profile running, one that
@@ -204,23 +141,16 @@ pub fn first_of_profile() -> bool {
 /// sign-out then leaves the WebView folder for the next start's sweep instead of deleting a
 /// folder another process might still use.
 pub fn other_of_profile_running() -> bool {
-    #[cfg(windows)]
-    { win::other_of_profile_running() }
-    #[cfg(unix)]
     { unix_instance::other_of_profile_running() }
-    #[cfg(not(any(unix, windows)))]
-    { true }
 }
 
 pub fn keystore_name() -> &'static str {
-    if cfg!(windows) { "Windows Credential Manager" }
-    else if cfg!(target_os = "macos") { "macOS Keychain" }
-    else { "your system keyring (Secret Service)" }
+    "macOS Keychain"
 }
 
 /// The spell checker's name, for setting descriptions.
 pub fn spell_engine_name() -> &'static str {
-    if cfg!(windows) { "the Windows spell checker" } else { "hunspell (when installed)" }
+    "no spell checker"
 }
 
 /// Extensions of files that run code (or carry macros, or point at something that does): never
@@ -246,13 +176,6 @@ pub fn risky_attachment(name: &str) -> bool {
     let n = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     let Some(ext) = n.rsplit_once('.').map(|(_, e)| e) else { return false };
     if RISKY_EXTENSIONS.contains(&ext) || UNIX_RISKY_EXTENSIONS.contains(&ext) { return true; }
-    #[cfg(windows)]
-    {
-        let w: Vec<u16> = format!(".{ext}").encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: a NUL-terminated UTF-16 string that outlives the call.
-        return unsafe { windows::Win32::UI::Shell::AssocIsDangerous(windows::core::PCWSTR(w.as_ptr())) }.as_bool();
-    }
-    #[cfg(not(windows))]
     false
 }
 
@@ -277,19 +200,10 @@ pub fn fresh_open_dir() -> std::io::Result<PathBuf> {
 /// Marks a file as coming from the internet (Mark of the Web: the `Zone.Identifier` stream, zone 3),
 /// so Windows' own checks (SmartScreen, Office Protected View) apply to it. A disk without alternate
 /// streams (FAT) gives an error; the caller decides.
-#[cfg(windows)]
-pub fn mark_from_internet(path: &Path) -> std::io::Result<()> {
-    let mut stream = path.as_os_str().to_os_string();
-    stream.push(":Zone.Identifier");
-    std::fs::write(PathBuf::from(stream), b"[ZoneTransfer]
-ZoneId=3
-")
-}
 
 /// macOS: the `com.apple.quarantine` attribute, so Gatekeeper asks before the file (or what it
 /// unpacks to) runs. Set with the system's `xattr` tool to keep this free of FFI. Not built or
 /// run yet (F27): only the Windows build is tested here.
-#[cfg(target_os = "macos")]
 pub fn mark_from_internet(path: &Path) -> std::io::Result<()> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let ok = std::process::Command::new("/usr/bin/xattr")
@@ -300,8 +214,6 @@ pub fn mark_from_internet(path: &Path) -> std::io::Result<()> {
 }
 
 /// Linux has no common "from the internet" mark: the risky-type question covers it.
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn mark_from_internet(_path: &Path) -> std::io::Result<()> { Ok(()) }
 
 /// Writes a file the user saved from mail and marks it as downloaded ([`mark_from_internet`]).
 /// A disk without alternate streams keeps the file unmarked: the user chose to save it there.
@@ -314,17 +226,8 @@ pub fn save_from_internet(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Open a web address or a folder with the system's default handler.
 pub fn open_url(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
-    }
-    #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("/usr/bin/open").args(["--", url]).spawn();
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
 }
 
@@ -332,12 +235,7 @@ pub fn open_url(url: &str) {
 pub fn map_url(query: &str) -> Option<String> {
     let q = query.trim();
     if q.is_empty() { return None; }
-    #[cfg(windows)]
-    let base = "bingmaps:";
-    #[cfg(target_os = "macos")]
     let base = "maps:";
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let base = "geo:0,0";
     let mut url = reqwest::Url::parse(base).ok()?;
     url.query_pairs_mut().append_pair("q", q);
     Some(url.into())
@@ -352,17 +250,6 @@ pub fn open_map(query: &str) -> bool {
 
 /// Plain text to the clipboard.
 pub fn copy_text(text: &str) -> bool {
-    #[cfg(windows)]
-    {
-        use std::io::Write;
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("clip.exe");
-        cmd.creation_flags(0x0800_0000);
-        let Ok(mut child) = cmd.stdin(std::process::Stdio::piped()).spawn() else { return false };
-        let ok = child.stdin.take().is_some_and(|mut s| s.write_all(text.as_bytes()).is_ok());
-        ok && child.wait().is_ok_and(|s| s.success())
-    }
-    #[cfg(not(windows))]
     {
         arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())).is_ok()
     }
@@ -384,225 +271,28 @@ pub fn copy_secret(text: &str) -> bool { set_clipboard(text, true) }
 /// text ends at the first one. Elsewhere it is the plain clipboard.
 pub fn copy_exact(text: &str) -> bool {
     if text.contains('\0') { return false; }
-    #[cfg(windows)]
-    { set_clipboard(text, false) }
-    #[cfg(not(windows))]
     { copy_text(text) }
 }
 
 /// The clipboard's Unicode text (tests: what Copy code wrote, read back).
-#[cfg(all(windows, test))]
-pub fn clipboard_text() -> Option<String> {
-    use std::ffi::c_void;
-    #[link(name = "user32")]
-    extern "system" {
-        fn OpenClipboard(owner: *mut c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(format: u32) -> *mut c_void;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(mem: *mut c_void) -> i32;
-        fn GlobalSize(mem: *mut c_void) -> usize;
-    }
-    unsafe {
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(std::ptr::null_mut()) != 0 { opened = true; break; }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        if !opened { return None; }
-        let h = GetClipboardData(13);
-        let mut out = None;
-        if !h.is_null() {
-            let p = GlobalLock(h) as *const u16;
-            if !p.is_null() {
-                let units = std::slice::from_raw_parts(p, GlobalSize(h) / 2);
-                let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
-                out = String::from_utf16(&units[..end]).ok();
-                GlobalUnlock(h);
-            }
-        }
-        CloseClipboard();
-        out
-    }
-}
 
 /// Sets `text` as the clipboard's Unicode text; `private`: also the formats that keep it out of
 /// clipboard history, the cloud clipboard and clipboard monitors.
 fn set_clipboard(text: &str, private: bool) -> bool {
-    #[cfg(windows)]
-    {
-        let private_formats: [(&str, &[u8]); 3] = [
-            ("ExcludeClipboardContentFromMonitorProcessing", &[1, 0, 0, 0]),
-            ("CanIncludeInClipboardHistory", &[0; 4]), ("CanUploadToCloudClipboard", &[0; 4]),
-        ];
-        write_windows_clipboard(text, if private { &private_formats } else { &[] }, false)
-    }
-    #[cfg(not(windows))]
     {
         let _ = private;
         copy_text(text)
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn clipboard_formats() -> (bool, bool, bool) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn RegisterClipboardFormatW(name: *const u16) -> u32;
-        fn IsClipboardFormatAvailable(format: u32) -> i32;
-    }
-    unsafe {
-        let available = |format| format != 0 && IsClipboardFormatAvailable(format) != 0;
-        (
-            available(13), // CF_UNICODETEXT
-            available(RegisterClipboardFormatW(utf16z("HTML Format").as_ptr())),
-            available(17) || available(RegisterClipboardFormatW(utf16z("PNG").as_ptr())), // CF_DIBV5
-        )
-    }
-}
 
 /// Calls `read` with the full raw UTF-8 bytes of the Windows `"HTML Format"` clipboard payload
 /// (up to the first NUL), including the CF_HTML header and `<head>` styles that arboard strips.
-#[cfg(windows)]
-pub(crate) fn with_clipboard_html<R>(read: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    use std::ffi::c_void;
-    #[link(name = "user32")]
-    extern "system" {
-        fn RegisterClipboardFormatW(name: *const u16) -> u32;
-        fn IsClipboardFormatAvailable(format: u32) -> i32;
-        fn OpenClipboard(owner: *mut c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(format: u32) -> *mut c_void;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(mem: *mut c_void) -> i32;
-        fn GlobalSize(mem: *mut c_void) -> usize;
-    }
-    unsafe {
-        let fmt = RegisterClipboardFormatW(utf16z("HTML Format").as_ptr());
-        if fmt == 0 || IsClipboardFormatAvailable(fmt) == 0 { return None; }
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(std::ptr::null_mut()) != 0 { opened = true; break; }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
-        if !opened { return None; }
-        let h = GetClipboardData(fmt);
-        let mut out = None;
-        if !h.is_null() {
-            let p = GlobalLock(h) as *const u8;
-            if !p.is_null() {
-                let slice = std::slice::from_raw_parts(p, GlobalSize(h));
-                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                out = Some(read(&slice[..end]));
-                GlobalUnlock(h);
-            }
-        }
-        CloseClipboard();
-        out
-    }
-}
 
-#[cfg(windows)]
-pub(crate) fn copy_clipboard_png(html: &str, plain: &str, png: &[u8]) -> bool {
-    const START: &str = "<html><body><!--StartFragment-->";
-    const END: &str = "<!--EndFragment--></body></html>";
-    fn header(html: usize, end: usize, start_frag: usize, end_frag: usize) -> String {
-        format!("Version:1.0\r\nStartHTML:{html:010}\r\nEndHTML:{end:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n")
-    }
-    let start_html = header(0, 0, 0, 0).len();
-    let start_frag = start_html + START.len();
-    let end_frag = start_frag + html.len();
-    let header = header(start_html, end_frag + END.len(), start_frag, end_frag);
-    let data = format!("{header}{START}{html}{END}\0");
-    write_windows_clipboard(plain, &[("PNG", png), ("HTML Format", data.as_bytes())], true)
-}
 
-#[cfg(windows)]
-fn write_windows_clipboard(text: &str, formats: &[(&str, &[u8])], require_formats: bool) -> bool {
-        use std::ffi::c_void;
-        #[link(name = "user32")]
-        extern "system" {
-            fn OpenClipboard(owner: *mut c_void) -> i32;
-            fn CloseClipboard() -> i32;
-            fn EmptyClipboard() -> i32;
-            fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
-            fn RegisterClipboardFormatW(name: *const u16) -> u32;
-            fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32,
-                parent: *mut c_void, menu: *mut c_void, inst: *mut c_void, param: *mut c_void) -> *mut c_void;
-            fn DestroyWindow(hwnd: *mut c_void) -> i32;
-        }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
-            fn GlobalLock(mem: *mut c_void) -> *mut c_void;
-            fn GlobalUnlock(mem: *mut c_void) -> i32;
-            fn GlobalFree(mem: *mut c_void) -> *mut c_void;
-        }
-        const GMEM_MOVEABLE: u32 = 2;
-        const CF_UNICODETEXT: u32 = 13;
-        // a movable block holding `bytes`; None when memory is short
-        unsafe fn block(bytes: &[u8]) -> Option<*mut c_void> {
-            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-            if h.is_null() { return None; }
-            let p = GlobalLock(h) as *mut u8;
-            if p.is_null() { GlobalFree(h); return None; }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-            GlobalUnlock(h);
-            Some(h)
-        }
-        unsafe {
-            // EmptyClipboard with no owner window makes SetClipboardData fail: the clipboard is
-            // opened for a message-only window (parent HWND_MESSAGE, -3) of this thread
-            let class = utf16z("STATIC");
-            let owner = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, -3isize as *mut c_void,
-                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-            let mut opened = false;
-            for _ in 0..10 {
-                if OpenClipboard(owner) != 0 { opened = true; break; }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            if !opened { if !owner.is_null() { DestroyWindow(owner); } return false; }
-            if EmptyClipboard() == 0 {
-                CloseClipboard();
-                if !owner.is_null() { DestroyWindow(owner); }
-                return false;
-            }
-            let wide: Vec<u8> = utf16z(text).iter().flat_map(|u| u.to_le_bytes()).collect();
-            let mut ok = false;
-            if let Some(h) = block(&wide) {
-                // the clipboard owns the block once it is set; on failure it is ours to free
-                if SetClipboardData(CF_UNICODETEXT, h).is_null() { GlobalFree(h); } else { ok = true; }
-            }
-            if ok {
-                for (name, bytes) in formats {
-                    let f = RegisterClipboardFormatW(utf16z(name).as_ptr());
-                    let written = f != 0 && block(bytes).is_some_and(|h| {
-                        if SetClipboardData(f, h).is_null() { GlobalFree(h); false } else { true }
-                    });
-                    if require_formats && !written {
-                        ok = false;
-                    }
-                }
-            }
-            CloseClipboard();
-            if !owner.is_null() { DestroyWindow(owner); }
-            ok
-        }
-}
 
 /// The system's app theme: Some(true) for dark, None when it can't be told.
 pub fn system_dark() -> Option<bool> {
-    #[cfg(windows)]
-    {
-        win::apps_use_light_theme().map(|light| !light)
-    }
-    #[cfg(not(windows))]
     {
         let run = |cmd: &str, args: &[&str]| -> Option<String> {
             let o = std::process::Command::new(cmd).args(args).output().ok()?;
@@ -623,14 +313,12 @@ pub fn system_dark() -> Option<bool> {
 
 /// dbus-send's literal reply to Settings.ReadOne/Read: "variant uint32 1" (or a variant in a
 /// variant from older portals). 1 dark, 2 light, 0 no preference (None).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_portal_scheme(out: &str) -> Option<bool> {
     let n: u32 = out.split_whitespace().skip_while(|w| *w != "uint32").nth(1)?.parse().ok()?;
     match n { 1 => Some(true), 2 => Some(false), _ => None }
 }
 
 /// `gsettings get org.gnome.desktop.interface color-scheme`: 'prefer-dark' | 'prefer-light' | 'default'.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_gsettings_scheme(out: &str) -> Option<bool> {
     let v = out.trim().trim_matches('\'');
     match v { "prefer-dark" => Some(true), "prefer-light" => Some(false), _ => None }
@@ -646,7 +334,6 @@ pub enum Autostart {
     WindowsRun { name: String, command: Option<String> },
     /// An XDG autostart entry: written, or removed (None).
     DesktopFile { path: PathBuf, contents: Option<String> },
-    #[cfg(target_os = "macos")]
     LaunchAgent { path: PathBuf, program: Option<PathBuf> },
 }
 
@@ -660,27 +347,10 @@ pub fn launcher_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mdmail"))
 }
 
-#[cfg(target_os = "macos")]
 pub fn autostart_plan(enable: bool, exe: &Path) -> Autostart {
     Autostart::LaunchAgent { path: macos::agent_path(), program: enable.then(|| exe.to_path_buf()) }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn autostart_plan(enable: bool, exe: &std::path::Path) -> Autostart {
-    if cfg!(windows) {
-        Autostart::WindowsRun { name: "mdmail".into(), command: enable.then(|| format!("\"{}\" {AUTOSTART_ARG}", exe.display())) }
-    } else {
-        let path = std::env::var("XDG_CONFIG_HOME").ok().filter(|v| v.starts_with('/')).map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"))
-            .join("autostart").join("mdmail.desktop");
-        let exec = exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
-        Autostart::DesktopFile {
-            path,
-            contents: enable.then(|| format!(
-                "[Desktop Entry]\nType=Application\nName=mdmail\nComment=Mail, calendar and contacts\nExec=\"{exec}\" {AUTOSTART_ARG}\nIcon=mdmail\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")),
-        }
-    }
-}
 
 /// Whether a Run value's command is the one `autostart_plan` writes (quotes and case aside the
 /// same program and argument).
@@ -695,13 +365,9 @@ pub fn same_command(have: &str, want: &str) -> bool {
 pub fn autostart_active() -> bool {
     match autostart_plan(true, &launcher_path()) {
         Autostart::WindowsRun { name, command } => {
-            #[cfg(windows)]
-            { win::run_value(&name).is_some_and(|v| command.as_deref().is_some_and(|c| same_command(&v, c))) && !win::startup_disabled(&name) }
-            #[cfg(not(windows))]
             { let _ = (name, command); false }
         }
         Autostart::DesktopFile { path, .. } => path.exists(),
-        #[cfg(target_os = "macos")]
         Autostart::LaunchAgent { path, .. } => macos::autostart_active(&path),
     }
 }
@@ -710,12 +376,8 @@ pub fn autostart_active() -> bool {
 pub fn apply_autostart(plan: &Autostart, by_user: bool) -> Result<(), String> {
     match plan {
         Autostart::WindowsRun { name, command } => {
-            #[cfg(windows)]
-            { win::set_run_value(name, command.as_deref(), by_user) }
-            #[cfg(not(windows))]
             { let _ = (name, command, by_user); Err("not on Windows".into()) }
         }
-        #[cfg(target_os = "macos")]
         Autostart::LaunchAgent { path, program } => macos::apply_autostart(path, program.as_deref(), by_user),
         Autostart::DesktopFile { path, contents } => match contents {
             Some(c) => {
@@ -734,12 +396,7 @@ pub fn apply_autostart(plan: &Autostart, by_user: bool) -> Result<(), String> {
 /// Windows the user's proxy settings, a proxy script and automatic detection included (WinHTTP,
 /// as WebView2 follows them). Blocking (a proxy script may be fetched): call it on a worker.
 pub fn proxy_for(url: &str) -> Option<String> {
-    #[cfg(windows)]
-    { win::proxy_for(url) }
-    #[cfg(target_os = "macos")]
     { macos::proxy_for(url) }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    { let _ = url; None }
 }
 
 /// The proxy for a URL from a Windows proxy list: `host:port` entries separated by `;` or white
@@ -819,9 +476,8 @@ mod tests {
 
     #[test]
     fn autostart_plans() {
-        let exe = std::path::Path::new(if cfg!(windows) { r"C:\Apps\mdmail\mdmail.exe" } else { "/opt/mdmail.AppImage" });
+        let exe = std::path::Path::new("/Applications/mdmail.app/Contents/MacOS/mdmail");
         match autostart_plan(true, exe) {
-            #[cfg(target_os = "macos")]
             Autostart::LaunchAgent { path, program } => {
                 assert!(path.ends_with("Library/LaunchAgents/com.kaan88.mdmail.plist"));
                 assert_eq!(program.as_deref(), Some(exe));
@@ -838,7 +494,6 @@ mod tests {
             }
         }
         match autostart_plan(false, exe) {
-            #[cfg(target_os = "macos")]
             Autostart::LaunchAgent { program, .. } => assert!(program.is_none()),
             Autostart::WindowsRun { command, .. } => assert!(command.is_none()),
             Autostart::DesktopFile { contents, .. } => assert!(contents.is_none()),
@@ -880,42 +535,6 @@ mod tests {
     /// The last session's WebView2 browsing data goes at start: only `EBWebView` of a
     /// `webview-v6` folder, never while its lockfile is held, and what an earlier start left is
     /// deleted too.
-    #[cfg(windows)]
-    #[test]
-    fn the_webview_profile_is_cleared_at_start_unless_in_use() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let dir = test_root().join("webview-clear").join("webview-v6");
-        let eb = dir.join("EBWebView");
-        std::fs::create_dir_all(eb.join("Default")).unwrap();
-        std::fs::write(eb.join("Default").join("Cookies"), "c").unwrap();
-        std::fs::write(eb.join("lockfile"), "").unwrap();
-        std::fs::write(dir.join("keep.txt"), "k").unwrap();
-        std::fs::create_dir_all(dir.join("EBWebView.old-1")).unwrap();
-        // held as a running WebView2 holds it: nothing moves
-        let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(eb.join("lockfile")).unwrap();
-        assert_eq!(clear_webview_profile(&dir), None);
-        assert!(eb.join("Default").join("Cookies").exists());
-        drop(held);
-        // a file open inside (no lockfile): the move fails and nothing is half deleted
-        std::fs::remove_file(eb.join("lockfile")).unwrap();
-        let open = std::fs::File::open(eb.join("Default").join("Cookies")).unwrap();
-        assert_eq!(clear_webview_profile(&dir), None);
-        assert!(eb.join("Default").join("Cookies").exists());
-        drop(open);
-        // free: set aside, then deleted with the earlier start's leftover; the rest stays
-        let old = clear_webview_profile(&dir).expect("set aside");
-        assert!(!eb.exists() && old.join("Default").join("Cookies").exists());
-        remove_old_webview_profiles(&dir);
-        assert!(!old.exists() && !dir.join("EBWebView.old-1").exists());
-        assert!(dir.join("keep.txt").exists());
-        assert_eq!(clear_webview_profile(&dir), None, "nothing left");
-        // only mdmail's own folder
-        let other = test_root().join("webview-clear").join("other");
-        std::fs::create_dir_all(other.join("EBWebView")).unwrap();
-        assert_eq!(clear_webview_profile(&other), None);
-        assert!(other.join("EBWebView").exists());
-        let _ = std::fs::remove_dir_all(test_root().join("webview-clear"));
-    }
 
     #[test]
     fn risky_attachments() {
@@ -925,7 +544,7 @@ mod tests {
             assert!(risky_attachment(n), "{n}");
         }
         for n in ["notes.txt", "photo.jpg", "a.pdf", "noextension", "exe", "report.docx", ".hidden"] {
-            assert!(!risky_attachment(n) || cfg!(windows), "{n}");
+            assert!(!risky_attachment(n), "{n}");
         }
         assert!(!risky_attachment("noextension") && !risky_attachment("exe"));
     }
@@ -972,6 +591,6 @@ ZoneId=3
         assert_eq!(map_url("   "), None);
         let url = map_url("Room 2, third floor & west").unwrap();
         assert!(url.contains("q=Room+2%2C+third+floor+%26+west") || url.contains("q=Room%202%2C%20third%20floor%20%26%20west"), "unexpected url: {url}");
-        if cfg!(windows) { assert!(url.starts_with("bingmaps:?")); }
+        assert!(url.starts_with("maps:?"));
     }
 }

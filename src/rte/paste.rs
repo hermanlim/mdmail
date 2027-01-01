@@ -28,7 +28,7 @@ const MAX_DEPTH: usize = 128;
 const MAX_LIST_LEVEL: usize = 8;
 
 /// Returned by [`prepare_cf_html`] when the fragment itself exceeds the clipboard HTML limit.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Oversized;
 
@@ -38,7 +38,7 @@ pub struct Oversized;
 /// `max_bytes`. Returns `Ok(None)` when the clipboard format or fragment is empty so callers can
 /// fall back to tab-separated plain text. An over-long head drops its styles instead of rejecting
 /// the paste; only an oversized fragment returns `Err(Oversized)`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn prepare_cf_html(raw: &[u8], max_bytes: usize) -> Result<Option<String>, Oversized> {
     let raw = trim_nul(raw);
     if raw.is_empty() { return Ok(None); }

@@ -15,9 +15,6 @@ const ICON_NAME: &str = "notification-icon.png";
 /// The toast app id (src/platform/win.rs APP_ID; spelled out so this runs on every system).
 const APP_ID: &str = "mdmail.Mail";
 
-#[cfg(windows)]
-#[test]
-fn the_app_id_is_the_one_the_app_uses() { assert_eq!(APP_ID, crate::platform::win::APP_ID); }
 
 fn root() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }
 

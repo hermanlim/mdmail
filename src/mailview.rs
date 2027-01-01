@@ -630,38 +630,22 @@ pub fn shell_html() -> String {
     // its own (images blocked unless allowed, only our accessibility script by its hash)
     // WKWebView denies all external navigation. Route real link clicks from the
     // trusted shell, the same way Windows conversation cards identify their pages.
-    #[cfg(target_os = "macos")]
     let shell_js = SHELL_JS.replacen("card=false", "card=true", 1);
-    #[cfg(not(target_os = "macos"))]
-    let shell_js = SHELL_JS;
     shell_page(&shell_js, crate::ui::body_menu::JS)
 }
 
 /// How the shell's scripts post to the app; [`gtk_shell_html`] stamps it in each of them.
-#[cfg(any(test, all(target_os = "linux", feature = "linux-web"), feature = "servo-reader"))]
+#[cfg(test)]
 const PLAIN_POST: &str = "function post(m){try{window.ipc.postMessage(m)}catch(e){}}";
 
-#[cfg(any(all(target_os = "linux", feature = "linux-web"), feature = "servo-reader"))]
-pub(crate) fn gtk_shell_html(nonce: &str) -> String {
-    let js = SHELL_JS.replacen("card=false", "card=true", 1);
-    shell_page(&stamp_post(&js, nonce), &stamp_post(crate::ui::body_menu::JS, nonce))
-}
 
-#[cfg(feature = "servo-reader")]
-pub(crate) fn servo_shell_html(nonce: &str, card: bool) -> String {
-    let thumb = |p: mdshared_ui::theme::Palette| { let [r, g, b] = p.thumb; format!("{r},{g},{b}") };
-    // Servo paints no scrollbars: the shell draws them (`hbRGB`)
-    let thumbs = serde_json::json!([thumb(mdshared_ui::theme::LIGHT), thumb(mdshared_ui::theme::DARK)]);
-    let html = gtk_shell_html(nonce).replacen("frameRO=false,hbRGB=null", &format!("frameRO=true,hbRGB={thumbs}"), 1);
-    if card { html.replacen("reportSelection=false", "reportSelection=true", 1) } else { html }
-}
 
 /// WebKitGTK's wry IPC callback reports the top-level URL even for senders in a frame, so the
 /// app reads only messages that start with an unguessable token, kept inside each script's
 /// private closure; the script removes its source before any untrusted srcdoc exists. Both
 /// scripts post: the shell's and the body menu's (`ctx:`, the right-click menu). Without the
 /// token in the menu's, every right-click in a message was dropped (L1).
-#[cfg(any(test, all(target_os = "linux", feature = "linux-web"), feature = "servo-reader"))]
+#[cfg(test)]
 fn stamp_post(js: &str, nonce: &str) -> String {
     js.replacen(
         PLAIN_POST,
@@ -897,7 +881,7 @@ pub fn blocked_images(html: &str) -> std::borrow::Cow<'_, str> {
 /// and a tag only one of them reads as real (foreign content, a `<style>` inside `<svg>`) is still
 /// quieted. Anything the two miss is still refused by the embedder's hook (`webview/servo.rs`),
 /// which refuses every web request of a show with remote content off; the CSP is the third check.
-#[cfg(any(feature = "servo-reader", test))]
+#[cfg(test)]
 pub(crate) fn quiet_remote(html: &str) -> std::borrow::Cow<'_, str> {
     match quiet_pass(html, true) {
         std::borrow::Cow::Borrowed(_) => quiet_pass(html, false),
@@ -907,7 +891,7 @@ pub(crate) fn quiet_remote(html: &str) -> std::borrow::Cow<'_, str> {
 
 /// One pass of [`quiet_remote`]: `faithful` reads the text as the tokenizer does, else every
 /// candidate tag is taken, wherever it stands.
-#[cfg(any(feature = "servo-reader", test))]
+#[cfg(test)]
 fn quiet_pass(html: &str, faithful: bool) -> std::borrow::Cow<'_, str> {
     const RAW: &[&str] = &["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title"];
     let b = html.as_bytes();
@@ -2368,11 +2352,6 @@ mod gtk_post_tests {
             assert!(SHELL_JS.contains(guard), "{guard}");
         }
         assert!(super::shell_html().contains("hbRGB=null,"));
-        #[cfg(feature = "servo-reader")]
-        {
-            let servo = super::servo_shell_html(&crate::ui::webview::servo::token().unwrap(), false);
-            assert!(servo.contains("frameRO=true,hbRGB=[\"138,138,138\",\"154,154,154\"],") && !servo.contains("hbRGB=null"));
-        }
     }
 
     #[test]

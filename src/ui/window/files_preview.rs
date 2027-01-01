@@ -156,7 +156,7 @@ impl FilePreview {
     /// the old page (they went to it when it started, `files_start_web`). True when the file
     /// can start again (a document keeps its page; a PDF needs its bytes); else the preview says
     /// it stopped. A capture asked of the old page never comes: it is answered now.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[allow(dead_code)]
     fn restart_web(&mut self, pdf: Option<Vec<u8>>) -> bool {
         if let (Some(Shown::Pdf(bytes)), Some(back)) = (self.shown.as_mut(), pdf) {
             if bytes.is_empty() { *bytes = back; }
@@ -368,13 +368,11 @@ impl FilePreview {
             }
             Some(Shown::Doc { body: html, head, cut, .. }) => {
                 let text = self.fallback_text.get_or_insert_with(|| model::doc_text(html, head.as_ref()));
-                let error = if cfg!(target_os = "linux") { "WebKitGTK could not display this document." } else { "WebView2 could not display this document." };
+                let error = "WKWebView could not display this document.";
                 let note = if *cut { model::CUT_NOTE } else { error };
                 self.text_extent = Some(Self::draw_text(p, pal, body, text, note, &mut self.scroll, &mut self.text_layout));
             }
-            Some(Shown::Pdf(_)) => p.text_center(Face::Ui, 14.0, body, if cfg!(target_os = "linux") {
-                "WebKitGTK could not display this PDF. Download it to open it."
-            } else { "WebView2 could not display this PDF. Download it to open it." }, pal.text),
+            Some(Shown::Pdf(_)) => p.text_center(Face::Ui, 14.0, body, "WKWebView could not display this PDF. Download it to open it.", pal.text),
             None => p.text_center(Face::Ui, 14.0, body, "Loading preview…", pal.muted),
         }
         if let Some(extent) = self.text_extent {
@@ -1230,10 +1228,7 @@ impl Shell {
     }
 
     fn files_create_web(&mut self, cx: &mut Cx<'_, Msg>, _pdf: bool) -> Result<(), String> {
-        #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
         let web = MailWeb::create_file(cx, _pdf)?;
-        #[cfg(not(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader")))))]
-        let web = MailWeb::create_file(cx)?;
         self.files.preview_web = Some(web);
         self.files.preview_web_starts += 1;
         Ok(())
@@ -1267,7 +1262,7 @@ impl Shell {
     }
 
     fn files_clear_web(&mut self, cx: &mut Cx<'_, Msg>) {
-        if cfg!(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader")))) {
+        if true {
             // Each WebKit view has its own in-memory store and owns the current PDF.
             // Drop it on close so neither the page nor its data can be reused.
             self.files_discard_web(cx);
@@ -1505,14 +1500,6 @@ impl Shell {
 
     /// Layers (Windows): during the draw, right after the preview's own overlay, its page where
     /// it shows (the frames `files_place_preview` shows it in after the frame).
-    #[cfg(windows)]
-    pub(in crate::ui::window) fn put_files_layer(&self, cx: &mut Cx<'_, Msg>, p: &mut Painter) {
-        let Some(web) = self.files.preview_web.as_ref().filter(|w| w.layered()) else { return };
-        let Some(preview) = self.files.preview.as_ref() else { return };
-        let use_web = !self.signing_out && web.file_clear_ready() && preview.use_web && preview.still.is_none();
-        let coming = self.files.preview_web_place == Place::Shown || preview.shell_presented;
-        if use_web && coming && webview::placement(preview.slot, true, false) == Place::Shown { web.put(cx, p, preview.slot); }
-    }
 
     pub(in crate::ui::window) fn files_web(&self) -> Option<&MailWeb> { self.files.preview_web.as_ref() }
 
@@ -1524,24 +1511,6 @@ impl Shell {
     /// Layers were turned off (a layer failed, a screen reader started): a layered preview page
     /// goes, and the file it showed starts again in a windowed page made in its place (a PDF's
     /// bytes are taken back from the old page first).
-    #[cfg(windows)]
-    pub(in crate::ui::window) fn files_forget_layered(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
-        if !self.files.preview_web.as_ref().is_some_and(MailWeb::layered) { return false; }
-        let seq = self.files.preview.as_ref().filter(|p| p.use_web).map(|p| p.seq);
-        let pdf = seq.and_then(|seq| self.files.preview_web.as_ref().and_then(|web| web.take_file_pdf(seq)));
-        self.files_discard_web(cx);
-        let Some(p) = self.files.preview.as_mut().filter(|p| p.use_web) else { return true };
-        if !p.restart_web(pdf) { return true; }
-        let is_pdf = matches!(p.shown, Some(Shown::Pdf(_)));
-        let error = self.files_create_web(cx, is_pdf).err();
-        if let Some(web) = self.files.preview_web.as_ref() { web.set_background(webview::file_stage_bg(is_pdf)); }
-        if let (Some(p), Some(e)) = (self.files.preview.as_mut(), error) {
-            p.use_web = false;
-            p.start_web = false;
-            p.web_error = Some(e);
-        }
-        true
-    }
 
     pub(in crate::ui::window) fn files_place_preview(&mut self, cx: &mut Cx<'_, Msg>, bmp: &mdshared_text::Bitmap, damage: Rect) {
         let slot = self.files.preview.as_ref().map_or(Rect::default(), |p| p.slot);
@@ -1686,7 +1655,6 @@ impl Shell {
             "close" => self.files_close_preview(cx),
             "next" => self.files_preview_control(cx, Control::Next),
             "prev" => self.files_preview_control(cx, Control::Previous),
-            #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
             "loaded" => return json!({
                 "web_loaded": self.files.preview_web.as_ref().is_some_and(MailWeb::file_loaded),
                 "placement": format!("{:?}", self.files.preview_web_place),

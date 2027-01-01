@@ -845,16 +845,6 @@ mod tests {
         let login = crate::login_store::new_id();
         put_at(&path, sample("saved", &login)).unwrap();
         put_at(&path, sample("unsaved", &login)).unwrap();
-        #[cfg(windows)]
-        let blocked = {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ alone: the source is readable, but cannot be replaced or deleted.
-            let blocked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
-            confirm_saved_at(&path, "saved", "server-draft", remove_at).unwrap();
-            assert!(prune_saved_at(&path).is_err(), "the mark survives a failed startup cleanup");
-            blocked
-        };
-        #[cfg(not(windows))]
         confirm_saved_at(&path, "saved", "server-draft", |_, _| {
             Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture deletion failed"))
         }).unwrap();
@@ -863,8 +853,6 @@ mod tests {
         assert_eq!(saved_marks(&path).unwrap()[&saved_mark_key(&items[0])], "server-draft");
         assert_eq!(left_at(&path, &login, &[]).iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["unsaved"]);
         assert_eq!(removed_at(&path, &[]).unwrap().len(), 1);
-        #[cfg(windows)]
-        drop(blocked);
         prune_saved_at(&path).unwrap();
         let items = read_items_at(&path).unwrap();
         assert_eq!(items.len(), 1);

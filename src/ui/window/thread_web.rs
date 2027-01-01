@@ -1249,8 +1249,6 @@ impl Shell {
     /// Whether HTML pages can be embedded in this window: either through native child windows
     /// or through composition layers when Servo is selected (e.g. Linux native Wayland).
     pub(super) fn page_embedding(&self, cx: &Cx<'_, Msg>) -> bool {
-        #[cfg(all(not(windows), feature = "servo-reader"))]
-        if webview::servo_pages() && cx.layer_capabilities().embedding { return true; }
         cx.child_window_capabilities().embedding
     }
 
@@ -1285,8 +1283,6 @@ impl Shell {
     /// Not while WebView2 is slow to start or a slow start was given up (`slow_web_start`): the
     /// cards show their text then, not a page's skeleton for minutes.
     fn cards_web_ok(&self, embedding: bool) -> bool {
-        #[cfg(windows)]
-        if self.rx.web_start_held || (self.rx.web_start.is_some() && self.rx.web_start_waits > 0) { return false; }
         self.rx.web_error.is_none() && self.rx.cards.error.is_none() && embedding
     }
 
@@ -1416,17 +1412,6 @@ impl Shell {
     /// Whether conversation cards are actually running on Servo (not when layers are off or when
     /// views fell back to WebView2).
     fn servo_cards_active(&self) -> bool {
-        #[cfg(feature = "servo-reader")]
-        {
-            #[cfg(windows)]
-            let layers = webview::win_layer::wanted();
-            #[cfg(not(windows))]
-            let layers = webview::servo_ready();
-            let main_non_servo = self.web.as_ref().is_some_and(|w| !w.is_servo());
-            let all_cards_non_servo = !self.rx.cards.webs.is_empty() && self.rx.cards.webs.iter().all(|w| !w.web.is_servo());
-            servo_cards_enabled(webview::servo_pages(), layers, main_non_servo && self.rx.cards.webs.is_empty(), all_cards_non_servo)
-        }
-        #[cfg(not(feature = "servo-reader"))]
         {
             false
         }
@@ -1458,13 +1443,6 @@ impl Shell {
             focused.insert(id.clone());
             protected.insert(id);
         }
-        #[cfg(any(windows, feature = "servo-reader"))]
-        if let Some(tag) = self.card_pointer_held() {
-            if let Some(id) = self.rx.cards.webs.iter().find(|w| w.tag == tag).and_then(|w| w.owner.clone()) {
-                focused.insert(id.clone());
-                protected.insert(id);
-            }
-        }
         if let Some((crate::ui::body_menu::BodyPage::Card(id), _)) = &self.body.open {
             focused.insert(id.clone());
             protected.insert(id.clone());
@@ -1483,8 +1461,6 @@ impl Shell {
                 && self.rx.cards.prepared.get(id).is_some_and(|p| p.html.is_some())
         }).cloned().collect();
         let can_grow = self.cards_web_ok(embedding);
-        #[cfg(feature = "servo-reader")]
-        let can_grow = can_grow && !(webview::servo_pages() && webview::servo::at_capacity());
         let max_pool = if servo { SERVO_POOL_MAX } else { POOL_MAX };
         let capacity = if can_grow { max_pool } else { self.rx.cards.webs.len().min(if servo { SERVO_CARD_HARD_MAX } else { max_pool }) };
         let owners = self.rx.cards.webs.iter().filter_map(|w| w.owner.as_deref());
@@ -1539,28 +1515,7 @@ impl Shell {
         self.rx.cards.planned = planned;
     }
 
-    #[cfg(feature = "servo-reader")]
-    pub(crate) fn servo_capacity(&mut self, cx: &mut Cx<'_, Msg>, tag: u32, reader_gen: u64) {
-        if tag == 0 {
-            if self.rx.web_gen != reader_gen || !self.web.as_ref().is_some_and(MailWeb::is_servo) { return; }
-            if let Some(w) = self.web.take() { w.forget(cx); }
-            self.rx.web_gen = webview::next_reader_gen();
-            self.rx.shell_ready = false;
-            self.rx.place = None;
-            self.rx.page_on = None;
-            self.rx.page_next = None;
-            self.reader.html = false;
-            self.reader_resume_html(cx);
-        } else if let Some(i) = self.rx.cards.webs.iter().position(|w| w.tag == tag) {
-            let w = self.rx.cards.webs.remove(i);
-            if let Some(b) = w.owner.as_ref().and_then(|id| self.reader.cards.get_mut(id)) { b.release_page(); }
-            self.rx.cards.shots.retain(|&(t, _), _| t != tag);
-            w.web.forget(cx);
-        }
-        cx.request_redraw_all();
-    }
 
-    #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
     pub(super) fn retire_failed_card_views(&mut self, cx: &mut Cx<'_, Msg>) {
         if !self.rx.cards.webs.iter().any(|page| page.web.process_failed()) { return; }
         self.release_card_pages();
@@ -1655,40 +1610,16 @@ impl Shell {
     /// Destroys every unowned Servo card view (WebView2 keeps its warm pool; Servo recreates
     /// cheaply on the shared engine when a card opens or scrolls back into view).
     fn reap_idle_servo_cards(&mut self, cx: &mut Cx<'_, Msg>) {
-        #[cfg(any(windows, feature = "servo-reader"))]
-        {
-            if !self.rx.cards.webs.iter().any(|w| w.owner.is_none() && w.web.is_servo()) { return; }
-            let (keep, gone): (Vec<CardWeb>, Vec<CardWeb>) =
-                std::mem::take(&mut self.rx.cards.webs).into_iter().partition(|w| w.owner.is_some() || !w.web.is_servo());
-            self.rx.cards.webs = keep;
-            for w in gone {
-                self.rx.cards.shots.retain(|&(tag, _), _| tag != w.tag);
-                w.web.forget(cx);
-            }
-        }
-        #[cfg(not(any(windows, feature = "servo-reader")))]
         let _ = cx;
     }
 
     /// A new card page (hidden until a card takes it); None when WebView2 refused (the cards
     /// show their text from then on).
     fn new_card_web(&mut self, cx: &mut Cx<'_, Msg>) -> Option<usize> {
-        #[cfg(windows)]
-        if self.rx.web_start.is_some() || self.rx.web_start_held { return None; }
         self.rx.cards.next_tag += 1;
         let tag = self.rx.cards.next_tag;
-        #[cfg(windows)]
-        if self.start_reader_layer(cx, tag) { return None; }
         // On Linux without an available system child webview (Servo-only builds or Wayland),
         // Servo's off-thread startup is transient: never record "initializing" in `cards.error` (SL-10).
-        #[cfg(all(target_os = "linux", feature = "servo-reader"))]
-        if webview::servo_pages() && !webview::servo_ready() {
-            webview::servo::warm_up();
-            let has_system_web = cfg!(feature = "linux-web") && cx.child_window_capabilities().embedding;
-            if !has_system_web && webview::servo_starting() {
-                return None;
-            }
-        }
         match MailWeb::create_card(cx, tag) {
             Ok(web) => Some(self.install_card_web(tag, web)),
             Err(e) => { self.rx.cards.error = Some(e); None }
@@ -1701,8 +1632,6 @@ impl Shell {
         self.rx.cards.webs.len() - 1
     }
 
-    #[cfg(windows)]
-    pub(super) fn card_web_start_failed(&mut self, error: String) { self.rx.cards.error = Some(error); }
 
     /// While a conversation shows and nothing moves, one card page is kept ready (made, its
     /// shell loaded): a card expanded then shows its page as fast as the reader's own (making a
@@ -1765,13 +1694,6 @@ impl Shell {
                         w.at = s.top;
                         w.restoring = restoring;
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    let covered = if w.web.layered() {
-                        self.reader.card_stills
-                    } else {
-                        self.reader.covered_cards.contains(&s.id) || self.rx.web_cover.covers(s.slot)
-                    };
-                    #[cfg(target_os = "macos")]
                     let covered = if w.web.layered() {
                         self.reader.card_stills
                     } else {
@@ -1800,28 +1722,13 @@ impl Shell {
 
     /// Layers: during the draw, after the content, each card page that shows in its
     /// card's slot (the same pages `place_card_webs` shows after the frame).
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) fn put_card_layers(&self, cx: &mut Cx<'_, Msg>, p: &mut mdshared_ui::gfx::Painter) {
-        let on = self.reader_pages_on();
-        if !on || self.reader.card_stills { return; }
-        for w in self.rx.cards.webs.iter().filter(|w| w.shell && w.web.layered()) {
-            let Some(o) = w.owner.as_ref() else { continue };
-            let Some(s) = self.reader.card_slots.iter().find(|s| &s.id == o) else { continue };
-            if webview::placement(s.slot, true, false) == Place::Shown { w.web.put(cx, p, s.slot); }
-        }
-    }
 
     /// Layers: the card pages shown in the last frame, by tag, with their slots.
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) fn card_pages_shown(&self) -> Vec<(u32, Rect)> {
-        self.rx.cards.webs.iter().filter_map(|w| Some((w.tag, w.web.page_slot()?))).collect()
-    }
 
     pub(super) fn has_non_layered_visible_card(&self) -> bool {
         self.rx.cards.webs.iter().any(|c| c.owner.is_some() && !c.web.layered())
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn card_is_non_layered(&self, id: &str) -> bool {
         self.rx.cards.webs.iter().any(|w| w.owner.as_deref() == Some(id) && !w.web.layered())
     }
@@ -1830,42 +1737,13 @@ impl Shell {
         self.rx.cards.webs.iter().find(|w| w.tag == tag).map(|w| &w.web)
     }
 
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) fn card_webs(&self) -> impl Iterator<Item = &MailWeb> { self.rx.cards.webs.iter().map(|w| &w.web) }
 
-    #[cfg(feature = "servo-reader")]
-    pub(super) fn selected_servo_card(&self) -> Option<u32> {
-        self.rx.cards.webs.iter().find(|w| w.has_selection && w.web.servo_has_keyboard()
-            && w.place == Some(Place::Parked)).map(|w| w.tag)
-    }
 
-    #[cfg(feature = "servo-reader")]
-    pub(super) fn tagged_card_webs(&self) -> impl Iterator<Item = (u32, &MailWeb)> { self.rx.cards.webs.iter().map(|w| (w.tag, &w.web)) }
 
     /// Layers were turned off: the layered card pages go (the cards make windowed ones).
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) fn release_layered_cards(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
-        if !self.rx.cards.webs.iter().any(|w| w.web.layered()) { return false; }
-        self.release_card_pages();
-        let (keep, gone): (Vec<CardWeb>, Vec<CardWeb>) = std::mem::take(&mut self.rx.cards.webs).into_iter().partition(|w| !w.web.layered());
-        self.rx.cards.webs = keep;
-        for w in gone { w.web.forget(cx); }
-        self.rx.cards.shots.clear();
-        true
-    }
 
     /// Retires system-engine card pages when opening a new message/conversation after Servo
     /// has finished initializing (never called on a currently showing conversation).
-    #[cfg(feature = "servo-reader")]
-    pub(super) fn release_non_servo_cards(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
-        if !self.rx.cards.webs.iter().any(|w| !w.web.is_servo()) { return false; }
-        self.release_card_pages();
-        let (keep, gone): (Vec<CardWeb>, Vec<CardWeb>) = std::mem::take(&mut self.rx.cards.webs).into_iter().partition(|w| w.web.is_servo());
-        self.rx.cards.webs = keep;
-        for w in gone { w.web.forget(cx); }
-        self.rx.cards.shots.clear();
-        true
-    }
 
     /// Every card page blanked and freed, including any off-screen Servo-suspended placeholders.
     pub(super) fn release_card_pages(&mut self) {
@@ -1895,18 +1773,6 @@ impl Shell {
     /// The card pages a popup now meets: each newly covered one takes its still first (as the open
     /// message's page does), so it can be parked under the popup; the others stay live. Without a
     /// synchronous capture (WebKitGTK) the page is asked for its own picture.
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn card_stills(&mut self, cx: &mut Cx<'_, Msg>) {
-        let now: Vec<String> = self.reader.card_slots.iter()
-            .filter(|c| {
-                self.rx.cards.webs.iter().any(|w| w.owner.as_deref() == Some(c.id.as_str()) && !w.web.layered())
-                    && self.rx.web_cover.covers(c.slot)
-            })
-            .map(|c| c.id.clone())
-            .collect();
-        self.card_cover_pictures(Some(cx), &now);
-        self.reader.covered_cards = now;
-    }
 
     /// Each card page in `now` that was not covered before takes its picture: captured (with
     /// `cx` and a synchronous capture), else asked of the page (WebKitGTK, WKWebView).
@@ -2516,30 +2382,6 @@ mod tests {
         assert_eq!(evicted.len(), SERVO_POOL_MAX);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_ready_card_uses_the_html_path_before_the_pool_has_created_a_view() {
-        let mut shell = Shell::new(true);
-        let messages = vec![json!({"id": "card"}), json!({"id": "main"})];
-        let (cards, main) = cards_of("main", &messages);
-        let mut conversation = Conv::new(cards, &main);
-        conversation.expand_all();
-        shell.reader.conv = Some(conversation);
-        let mut body = CardBody::loading(Head::default());
-        body.landed(Arc::new(json!({"id": "card", "preview": "Fallback"})), &[], true);
-        shell.reader.cards.insert("card".into(), body);
-        shell.rx.cards.prepared.insert("card".into(), crate::Prepared {
-            html: Some("<p>Page</p>".into()), text: "Fallback".into(), remote: false, sanitized: "".into(),
-        });
-
-        shell.update_card_page_intents(true);
-        let card = &shell.reader.cards["card"];
-        assert!(card.html && !card.page_shown && shell.rx.cards.webs.is_empty());
-
-        shell.rx.cards.error = Some("WebView unavailable".into());
-        shell.update_card_page_intents(true);
-        assert!(!shell.reader.cards["card"].html);
-    }
 
     #[test]
     fn card_input_rejects_links_menus_and_keys_from_previous_shows() {

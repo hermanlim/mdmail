@@ -1635,8 +1635,6 @@ mod tests {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "oauth::tests::killing_restore_during_discovery_keeps_the_rotated_token"])
             .env(CHILD, &dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
         let mut worker = command.spawn().unwrap();
         let discovery = wait.recv_timeout(Duration::from_secs(12));
         let _ = worker.kill();

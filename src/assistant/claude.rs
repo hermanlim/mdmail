@@ -40,7 +40,7 @@ pub(super) fn find(path: &str) -> Result<PathBuf, ProviderError> {
         if !allowed { return Err(ProviderError::new(NOT_FOUND)); }
     }
     if !path.trim().is_empty() {
-        if !explicit.is_absolute() || !explicit.is_file() || (cfg!(windows) && !windows_cli(explicit)) {
+        if !explicit.is_absolute() || !explicit.is_file() {
             return Err(ProviderError::new("The configured Claude executable must be an existing absolute path."));
         }
         return explicit.canonicalize().map_err(io_error);
@@ -66,7 +66,7 @@ fn discover() -> Result<PathBuf, ProviderError> {
             if Some(&dir) != cwd.as_ref() { dirs.push(dir); }
         }
     }
-    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd", "claude.bat"] } else { &["claude"] };
+    let names: &[&str] = &["claude"];
     for name in names {
         for dir in &dirs {
             let path = dir.join(name);
@@ -78,7 +78,7 @@ fn discover() -> Result<PathBuf, ProviderError> {
 
 #[cfg(not(test))]
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 #[cfg(not(test))]
@@ -104,13 +104,10 @@ impl Scratch {
     fn new_in(temp: &Path) -> io::Result<Self> {
         let _claim = scratch_guard(temp)?;
         let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        #[cfg(not(unix))]
-        builder.recursive(false);
         for _ in 0..4 {
             let mut random = [0u8; 16];
             getrandom::fill(&mut random).map_err(|_| io::Error::other("Could not create a private temporary folder."))?;
@@ -156,24 +153,6 @@ impl TestScratch {
     pub fn path(&self) -> &Path { &self.0.0 }
 
     pub fn fake_cli(&self) -> PathBuf {
-        #[cfg(windows)]
-        let (file, script) = ("claude.cmd", r#"@echo off
-if "%~1"=="--version" (
-  echo test-cli 1.0
-  exit /b 0
-)
-for %%A in (%*) do if "%%~A"=="--resume" goto resume
-set "MDMAIL_TEST_STDIN=%~dp0stdin.txt"
-powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText($env:MDMAIL_TEST_STDIN, [Console]::In.ReadToEnd())"
-type "%~dp0ok.jsonl"
-exit /b 0
-:resume
-set "MDMAIL_TEST_STDIN=%~dp0resume.txt"
-powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText($env:MDMAIL_TEST_STDIN, [Console]::In.ReadToEnd())"
-type "%~dp0fail.jsonl"
-exit /b 1
-"#);
-        #[cfg(unix)]
         let (file, script) = ("claude", r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
   echo "test-cli 1.0"
@@ -191,12 +170,8 @@ cat > "$dir/stdin.txt"
 cat "$dir/ok.jsonl"
 "#);
         let path = self.path().join(file);
-        #[cfg(windows)]
-        let script = script.replace('\n', "\r\n");
-        #[cfg(unix)]
         let script = script.replace("dir=\"$(dirname \"$0\")\"", &format!("dir='{}'", self.path().to_string_lossy().replace('\'', "'\\''")));
         fs::write(&path, script).unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -244,15 +219,6 @@ fn canonical_cwd(scratch: &Scratch) -> io::Result<PathBuf> {
 
 fn ordinary_path(absolute: PathBuf) -> PathBuf {
     // Child processes see the ordinary Windows path spelling, without the verbatim prefix.
-    #[cfg(windows)]
-    if let Some(s) = absolute.to_str() {
-        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{unc}"));
-        }
-        if let Some(drive) = s.strip_prefix(r"\\?\") {
-            if drive.as_bytes().get(1) == Some(&b':') { return PathBuf::from(drive); }
-        }
-    }
     absolute
 }
 
@@ -282,11 +248,6 @@ fn project_path(cwd: &Path, home: &Path) -> Option<PathBuf> {
 fn plain_dir(path: &Path) -> bool {
     let Ok(info) = fs::symlink_metadata(path) else { return false; };
     if !info.is_dir() || info.file_type().is_symlink() { return false; }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if info.file_attributes() & 0x400 != 0 { return false; }
-    }
     true
 }
 
@@ -461,15 +422,6 @@ struct FileStamp {
 
 fn file_stamp(file: &fs::File) -> io::Result<FileStamp> {
     let metadata = file.metadata()?;
-    #[cfg(windows)]
-    let (volume, id) = {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 { return Err(io::Error::last_os_error()); }
-        (u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
-    };
-    #[cfg(unix)]
     let (volume, id) = {
         use std::os::unix::fs::MetadataExt;
         (metadata.dev(), metadata.ino())
@@ -480,13 +432,6 @@ fn file_stamp(file: &fs::File) -> io::Result<FileStamp> {
 fn lock_executable(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-        // Deny write and delete on this file even while a command shim is starting.
-        options.share_mode(FILE_SHARE_READ);
-    }
     options.open(path)
 }
 
@@ -543,12 +488,6 @@ impl Executable {
 
     fn launch_file(&self, scratch: &Path) -> Result<LaunchFile, ProviderError> {
         let file = self.checked_file()?;
-        #[cfg(windows)]
-        {
-            let _ = scratch;
-            Ok(LaunchFile { path: self.path.clone(), _file: file })
-        }
-        #[cfg(unix)]
         {
             use std::io::Seek;
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -1175,26 +1114,6 @@ fn startup_sweep_waits_for_new_scratch_to_finish_locking_its_lease() {
     assert!(scratch.is_dir());
 }
 
-#[cfg(windows)]
-#[test]
-fn launch_denies_replacement_and_rechecks_a_new_file_even_with_the_same_size_and_mtime() {
-    let scratch = TestScratch::new();
-    let path = scratch.path().join("claude.cmd");
-    fs::write(&path, b"old").unwrap();
-    let cli = Executable::read(path.clone()).unwrap();
-    let guard = cli.launch_file(scratch.path()).unwrap();
-    assert!(fs::write(&path, b"new").is_err());
-    assert!(fs::rename(&path, scratch.path().join("other.cmd")).is_err());
-    drop(guard);
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
-    let replacement = scratch.path().join("new.cmd");
-    fs::write(&replacement, b"new").unwrap();
-    fs::OpenOptions::new().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
-    fs::rename(&path, scratch.path().join("other.cmd")).unwrap();
-    fs::rename(replacement, &path).unwrap();
-    assert!(cli.launch_file(scratch.path()).is_err());
-    assert!(CLAUDE_APPROVAL_TEXT.contains("remembers approval for this program until it changes"));
-}
 
 #[test]
 fn sweep_locks_serialize_profiles_using_the_same_user_directory() {
@@ -1253,56 +1172,3 @@ fn claude_confirmation_persists_for_one_shot_calls_and_expires_after_an_executab
     assert!(authorize_in(executable(), &root, &cancel, None).is_err());
 }
 
-#[cfg(all(test, windows))]
-#[test]
-fn fake_home_session_keeps_one_working_folder_and_removes_only_its_project() {
-    use super::claude_tests::Record;
-    let fake = TestScratch::new();
-    let home = fake.path().join("home");
-    let projects = home.join(".claude").join("projects");
-    let other = projects.join("unrelated");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(other.join("session.jsonl"), "must stay").unwrap();
-    let cli = fake.path().join("claude.cmd");
-    fs::write(&cli, "@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0session.ps1\" %*\r\n").unwrap();
-    let script = r#"
-$cwd = [IO.Directory]::GetCurrentDirectory()
-$slug = [regex]::Replace($cwd, '[^A-Za-z0-9]', '-')
-$bucket = Join-Path (Join-Path $env:USERPROFILE '.claude\projects') $slug
-$file = Join-Path $bucket 'resume-fixture.jsonl'
-$prompt = [Console]::In.ReadToEnd()
-if ($args -contains '--resume') {
-    if (!(Test-Path -LiteralPath $file) -or $prompt -ne 'second') { exit 7 }
-} else {
-    if ($prompt -ne 'first') { exit 8 }
-}
-if (!($args -contains '--model=fixture')) { exit 9 }
-[void][IO.Directory]::CreateDirectory($bucket)
-[IO.File]::WriteAllText((Join-Path $bucket 'cwd.txt'), $cwd)
-[IO.File]::AppendAllText($file, $prompt)
-[Console]::WriteLine('{"type":"system","subtype":"init","session_id":"resume-fixture"}')
-[Console]::WriteLine('{"type":"result","subtype":"success","result":"answer"}')
-"#;
-    fs::write(fake.path().join("session.ps1"), script).unwrap();
-    let workspace = Workspace::new(Some(&home)).unwrap();
-    let scratch = workspace.scratch.0.clone();
-    let cwd = workspace.cwd.clone();
-    let project = workspace.project.clone().unwrap();
-    let mut session = Session { workspace: Some(workspace) };
-    let settings = Settings::from(crate::assistant::config::Slots { claude_path: cli.to_string_lossy().into_owned(), ..Default::default() });
-    let provider = Provider { id: "fixture".into(), kind: super::config::Kind::Claude, label: "Claude".into(),
-        title: None, model: "fixture".into(), base_url: String::new() };
-    let mut history = vec![Entry::User { text: "first".into() }];
-    let mut sink = Record::default();
-    let cancel = Cancel::new();
-    let cli = session.authorize(&settings, None, &cancel).unwrap();
-    history.push(Entry::Assistant(session.run_authorized(&cli, &settings, &provider, "test system", &history, None, &cancel, &mut sink).unwrap().turn));
-    assert!(project.join("resume-fixture.jsonl").is_file(), "fixture wrote its project slug");
-    assert_eq!(PathBuf::from(fs::read_to_string(project.join("cwd.txt")).unwrap()), cwd);
-    history.push(Entry::User { text: "second".into() });
-    session.run_authorized(&cli, &settings, &provider, "test system", &history, None, &cancel, &mut sink).unwrap();
-    assert_eq!(fs::read_to_string(project.join("resume-fixture.jsonl")).unwrap(), "firstsecond");
-    drop(session);
-    assert!(!scratch.exists() && !cwd.exists() && !project.exists());
-    assert_eq!(fs::read_to_string(other.join("session.jsonl")).unwrap(), "must stay");
-}

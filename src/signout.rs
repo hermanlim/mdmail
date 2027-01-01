@@ -558,22 +558,6 @@ mod tests {
         assert!(!stuck.exists() && !r.config.join("pending-delete.txt").exists());
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_really_locked_file_survives_until_released() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let t = Tmp::new("winlock");
-        let r = t.roots();
-        let f = r.config.join("search-history.json");
-        put(&f, "[]");
-        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
-        let rep = wipe_with(&r, &who("ann@example.test", true, false), &remove_any, 2, Duration::from_millis(10));
-        assert_eq!(rep.pending, vec![f.clone()]);
-        assert!(f.exists());
-        drop(held);
-        sweep_pending_with(&r, &remove_any);
-        assert!(!f.exists());
-    }
 
     #[test]
     fn the_list_is_on_disk_before_anything_is_deleted() {

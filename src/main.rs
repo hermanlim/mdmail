@@ -3,7 +3,6 @@
 //! mailto: link to a running mdmail, installs an approved update, and otherwise opens the
 //! window (with the opt-in automation channel when asked for).
 // A GUI app: no console window opens with it (mailto: and update starts included).
-#![cfg_attr(not(test), windows_subsystem = "windows")]
 // Much of the logic waits for the new UI to call it again.
 #![allow(dead_code)]
 
@@ -141,7 +140,7 @@ mod desktop;
 mod icon;
 mod notify;
 mod platform;
-#[cfg_attr(unix, path = "updater/desktop.rs")]
+#[path = "updater/desktop.rs"]
 mod updater;
 #[cfg(test)]
 mod release_manifest;
@@ -1696,10 +1695,6 @@ fn smime_import_cli(args: &[std::ffi::OsString]) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
-    #[cfg(all(target_os = "linux", feature = "linux-appimage-loader", not(feature = "linux-web")))]
-    if let Some(result) = appimage_engine::start() {
-        return result;
-    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     // Claude starts another copy of this exe with stdio pipes. Dispatch before the
     // instance mutex, the updater and any profile or window initialization.
@@ -1725,18 +1720,11 @@ fn main() -> std::io::Result<()> {
     }
     // WebView2 policies (the registry, not this process) can also set its switches: said in the
     // start log, without their values
-    #[cfg(windows)]
-    for (root, n) in platform::win::webview2_policy_overrides() {
-        restore::log(&format!("webview2: {n} policy setting(s) under {root}\\Software\\Policies\\Microsoft\\Edge\\WebView2 apply to mdmail's message view"));
-    }
     // The instance mutex lives for the process. Only the first default profile
     // process schedules the previously approved setup.
-    #[cfg(not(unix))]
-    let first = platform::first_instance();
     // a mailto: link from the OS while mdmail already runs: hand it over and quit
     let link = instance::launch_arg(&args.iter().filter_map(|arg| arg.to_str().map(str::to_owned)).collect::<Vec<_>>());
     if link.as_deref().is_some_and(instance::forward) { return Ok(()); }
-    #[cfg(unix)]
     let first = {
         platform::unix_instance::acquire()?;
         platform::first_instance()
@@ -1746,7 +1734,6 @@ fn main() -> std::io::Result<()> {
     let demo_asked = std::env::var("MDMAIL_DEMO").is_ok_and(|v| !v.is_empty() && v != "0");
     match start_decision(demo_asked, ui::demo::enabled(), platform::first_of_profile(), automation::enabled()) {
         Start::Window { demo } => {
-            #[cfg(unix)]
             instance::listen(ui::receive_instance_request);
             assistant::claude::sweep_startup();
             let root = config_dir();
@@ -1756,12 +1743,6 @@ fn main() -> std::io::Result<()> {
             // storage of remote content the user allowed) is set aside and deleted off the UI
             // thread, as macOS's and Linux's incognito stores leave nothing; only as the first
             // mdmail of the profile, and never while a WebView2 still holds it
-            #[cfg(windows)]
-            if platform::first_of_profile() {
-                let dir = platform::webview_dir();
-                let _ = platform::clear_webview_profile(&dir);
-                std::thread::spawn(move || platform::remove_old_webview_profiles(&dir));
-            }
             if first && updater::enabled() { updater::on_start(); }
             ui::run(demo)
         },
@@ -1771,7 +1752,6 @@ fn main() -> std::io::Result<()> {
             std::process::exit(2)
         }
         Start::AlreadyRunning => {
-            #[cfg(unix)]
             {
                 if let Some(link) = link {
                     return if instance::forward_to_primary(instance::Request::Link(link)) { Ok(()) }
@@ -1790,20 +1770,7 @@ fn main() -> std::io::Result<()> {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "linux-appimage-engine"))]
-#[no_mangle]
-extern "C" fn mdmail_web_engine_main() -> i32 {
-    match main() {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("mdmail: {error}");
-            1
-        }
-    }
-}
 
-#[cfg(all(target_os = "linux", feature = "linux-appimage-loader", not(feature = "linux-web")))]
-mod appimage_engine;
 
 /// How a start goes on (see [`start_decision`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

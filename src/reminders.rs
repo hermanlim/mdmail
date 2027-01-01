@@ -963,25 +963,6 @@ mod tests {
         assert_eq!(last_check("o"), Some(2));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_state_file_held_against_renaming_is_written_directly() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let own = OwnState::new("held");
-        set_last_check("o", 1);
-        // open the way a scanner does: others may read and write, not rename or delete
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&own.0).unwrap();
-        let t0 = std::time::Instant::now();
-        set_last_check("o", 2);
-        // the retries sleep (READ_TRIES - 1) * READ_PAUSE in all (checked below); the rest of the time is
-        // the disk (each write syncs its file), which a slow CI runner can stretch to seconds, so the
-        // wall-clock limit only has to tell "a few tries" from "never gives up"
-        assert!(crate::settings::READ_PAUSE * (crate::settings::READ_TRIES - 1) <= std::time::Duration::from_millis(500), "a short retry budget");
-        assert!(t0.elapsed() < std::time::Duration::from_secs(20), "tried a few times, briefly");
-        drop(held);
-        assert_eq!(last_check("o"), Some(2), "the update is not lost");
-        assert!(!own.0.with_extension("json.tmp").exists());
-    }
 
     #[test]
     fn a_job_from_before_a_sign_out_writes_nothing() {

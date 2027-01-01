@@ -11,7 +11,7 @@ pub(super) const REFUSAL_TIMER: &str = "file-drop-refusal";
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::ui) enum DropSource {
     Host,
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     Web(u64),
 }
 

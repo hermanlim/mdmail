@@ -5,6 +5,17 @@ GitHub release, its first line is the note Hub shows, and a release is refused w
 has no section here. Before tagging, rename "Unreleased" to the version and the date, for
 example "## 0.1.0 — 2026-12-01", and start a new "Unreleased" above it.
 
+## Unreleased
+
+A macOS-only build with S/MIME and OpenPGP encryption support, a real menu bar, a movable icon rail, and assistant improvements.
+
+- Encryption: read S/MIME (CMS) messages encrypted at rest, with attachments and inline images, and import a certificate and key in Settings → Password & sign-in or with `mdmail --smime-import CERT KEY`. On macOS, when no key is imported, mdmail can use the S/MIME identity already in your login Keychain. Encrypted PGP/MIME and inline OpenPGP mail can also be read.
+- Sending: encrypt mail with S/MIME or OpenPGP (optionally signed) from the composer, using a recipient key store in Settings; recipient key rows are compact and sorted with short fingerprints.
+- macOS: a full menu bar (mdmail, File, Edit, View, Mail, Window) with native shortcuts; Quit goes through mdmail's normal save/quit flow. Control-click opens the context menu like a right click.
+- macOS: the icon rail (Mail, Calendar, Contacts, Files, Admin, Assistant, Notifications, Settings, account) can sit in the left column (default), horizontally to the right of the search field in the title bar, or be hidden (View menu or command palette); the choice is saved.
+- Assistant: sees the current folder, combined/shared views and the messages on screen; keeps replies brief and shortens earlier tool results to save tokens. Duplicate-contact merging can use the assistant's judgement to pick which card to keep and which name to use.
+- macOS-only codebase: Windows and Linux platform code, packaging and the experimental Servo engine were removed; WKWebView is the reader engine.
+
 ## 0.22.0 — 2026-12-24
 
 You can switch one message to light mode, open your reply from the message you answered and correct a mistyped address as you write. Merged Excel headings keep their full width.

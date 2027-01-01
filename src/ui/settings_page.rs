@@ -77,7 +77,7 @@ pub(crate) fn test_gfx() -> mdshared_ui::gfx::Gfx {
 pub(crate) fn test_fonts_are_dejavu() -> bool {
     match std::env::var("MDMAIL_TEST_UI_FONTS").ok().filter(|l| !l.trim().is_empty()) {
         Some(list) => list.to_ascii_lowercase().contains("dejavusans"),
-        None => cfg!(target_os = "linux"),
+        None => false,
     }
 }
 

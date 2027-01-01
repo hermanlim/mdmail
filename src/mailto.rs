@@ -122,7 +122,6 @@ pub fn windows_plan(exe: &str) -> Vec<(String, String, String)> {
 
 /// Quote a path for a .desktop Exec line (Desktop Entry spec: reserved characters escaped
 /// inside double quotes).
-#[cfg_attr(windows, allow(dead_code))]
 fn desktop_quote(p: &str) -> String {
     let mut s = String::from("\"");
     for c in p.chars() {
@@ -134,68 +133,20 @@ fn desktop_quote(p: &str) -> String {
 }
 
 /// The mdmail.desktop file that makes mdmail a handler for mailto: links on Linux.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn desktop_entry(exe: &str) -> String {
     format!("[Desktop Entry]\nType=Application\nName=mdmail\nComment=Mail, calendar and contacts for Stalwart\nExec={} %u\nIcon=mdmail\nTerminal=false\nCategories=Network;Email;\nMimeType=x-scheme-handler/mailto;\nStartupNotify=true\n", desktop_quote(exe))
 }
 
 /// Register mdmail as the default mail app (Settings button). Returns what to tell the user.
 pub fn register_default() -> Result<String, String> {
-    #[cfg(windows)]
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let exe = crate::platform::launcher_path();
-    #[cfg(not(target_os = "macos"))]
-    let r = write_registration(&exe.to_string_lossy(), true);
-    #[cfg(target_os = "macos")]
     let r = crate::platform::macos::set_default(false);
     refresh_default();
     r
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn desktop_dir() -> Result<std::path::PathBuf, String> {
-    let base = std::env::var("XDG_DATA_HOME").map(std::path::PathBuf::from)
-        .or_else(|_| std::env::var("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
-        .map_err(|_| "No home folder.".to_string())?;
-    Ok(base.join("applications"))
-}
 
-#[cfg(windows)]
-pub(crate) fn write_windows_registration(values: Vec<(String, String, String)>) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    for (key, name, data) in values {
-        let mut c = std::process::Command::new("reg");
-        c.arg("add").arg(&key);
-        if name.is_empty() { c.arg("/ve"); } else { c.args(["/v", &name]); }
-        let out = c.args(["/t", "REG_SZ", "/d", &data, "/f"]).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
-        if !out.status.success() { return Err(format!("Could not write {key}: {}", String::from_utf8_lossy(&out.stderr).trim())); }
-    }
-    Ok(())
-}
 
 /// Write the registration for `exe`; `interactive` also opens Windows' Default apps page.
-#[cfg(not(target_os = "macos"))]
-fn write_registration(exe: &str, interactive: bool) -> Result<String, String> {
-    let exe = exe.to_string();
-    #[cfg(windows)]
-    {
-        write_windows_registration(windows_plan(&exe))?;
-        // Windows asks the user to confirm the default themselves
-        if interactive { crate::oauth::open_browser("ms-settings:defaultapps?registeredAppUser=mdmail"); }
-        Ok("mdmail is registered for mailto: links. Choose it as the email app in the Windows settings that just opened.".into())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = interactive;
-        let dir = desktop_dir()?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("mdmail.desktop"), desktop_entry(&exe)).map_err(|e| e.to_string())?;
-        let _ = std::process::Command::new("update-desktop-database").arg(&dir).status();
-        let ok = std::process::Command::new("xdg-mime").args(["default", "mdmail.desktop", "x-scheme-handler/mailto"]).status().is_ok_and(|s| s.success());
-        if ok { Ok("mdmail now opens mailto: links.".into()) } else { Err("mdmail.desktop was written, but xdg-mime could not set it as the default.".into()) }
-    }
-}
 
 thread_local! {
     /// (is the default, a registration of ours exists), cached: the settings rows are rebuilt
@@ -205,9 +156,6 @@ thread_local! {
 
 fn status() -> (bool, bool) {
     if let Some(v) = STATUS.with(|c| c.get()) { return v; }
-    #[cfg(not(target_os = "macos"))]
-    let v = (query_default(), registered_command().is_some());
-    #[cfg(target_os = "macos")]
     let v = (query_default(), false);
     STATUS.with(|c| c.set(Some(v)));
     v
@@ -234,29 +182,7 @@ pub fn windows_unplan() -> Vec<(String, String)> {
 
 /// Remove the registration (Settings button, user-triggered). Returns what to tell the user.
 pub fn unregister() -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        for (key, name) in windows_unplan() {
-            let mut c = std::process::Command::new("reg");
-            c.arg("delete").arg(&key);
-            if !name.is_empty() { c.args(["/v", &name]); }
-            // a key that is already gone is fine
-            c.arg("/f").creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?;
-        }
-        refresh_default();
-        Ok("mdmail no longer handles mailto: links.".into())
-    }
-    #[cfg(target_os = "macos")]
     { Err("Choose another default email app in Mail settings.".into()) }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let dir = desktop_dir()?;
-        let _ = std::fs::remove_file(dir.join("mdmail.desktop"));
-        let _ = std::process::Command::new("update-desktop-database").arg(&dir).status();
-        refresh_default();
-        Ok("mdmail no longer handles mailto: links.".into())
-    }
 }
 
 /// Whether a registered command line still starts `exe` (pure, for tests): false when it
@@ -267,47 +193,15 @@ pub fn command_matches(registered: &str, exe: &str) -> bool {
         Some(rest) => rest.split('"').next().unwrap_or(""),
         None => t.split_whitespace().next().unwrap_or(""),
     };
-    if cfg!(windows) { path.eq_ignore_ascii_case(exe) } else { path == exe }
+    path == exe
 }
 
 /// At startup: mdmail is the default but its registration names an old path (moved or
 /// updated). Writes it again for this exe. Acts only when the user made mdmail the default
 /// before; never in automation runs.
-#[cfg(not(target_os = "macos"))]
-pub fn repair_registration() {
-    if crate::automation::enabled() { return; }
-    std::thread::spawn(|| {
-        if !query_default() { return; }
-        #[cfg(windows)]
-        let Ok(exe) = std::env::current_exe() else { return };
-        #[cfg(not(windows))]
-        let exe = crate::platform::launcher_path();
-        let exe = exe.to_string_lossy().to_string();
-        if registered_command().is_some_and(|c| !command_matches(&c, &exe)) { let _ = write_registration(&exe, false); }
-    });
-}
 
-#[cfg(not(target_os = "macos"))]
-fn registered_command() -> Option<String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let o = std::process::Command::new("reg")
-            .args(["query", &format!(r"HKCU\Software\Classes\{PROG_ID}\shell\open\command"), "/ve"])
-            .creation_flags(0x0800_0000).output().ok()?;
-        if !o.status.success() { return None; }
-        String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
-    }
-    #[cfg(not(windows))]
-    {
-        let s = std::fs::read_to_string(desktop_dir().ok()?.join("mdmail.desktop")).ok()?;
-        let exec = s.lines().find_map(|l| l.strip_prefix("Exec="))?.to_string();
-        Some(desktop_unquote(&exec))
-    }
-}
 
 /// Undo `desktop_quote` on an Exec line (the path keeps its surrounding quotes).
-#[cfg_attr(windows, allow(dead_code))]
 pub fn desktop_unquote(exec: &str) -> String {
     let mut out = String::new();
     let mut it = exec.chars();
@@ -319,21 +213,7 @@ pub fn desktop_unquote(exec: &str) -> String {
 
 /// Whether mailto: links open mdmail now (read-only check of the user's choice).
 fn query_default() -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto\UserChoice", "/v", "ProgId"])
-            .creation_flags(0x0800_0000).output().ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains(PROG_ID))
-    }
-    #[cfg(target_os = "macos")]
     { crate::platform::macos::default_handler(false) }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/mailto"]).output().ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "mdmail.desktop")
-    }
 }
 
 #[cfg(test)]

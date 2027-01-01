@@ -2387,7 +2387,6 @@ pub fn token_in(dir: &std::path::Path) -> String {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
-        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         o.open(&tmp).and_then(|mut f| f.write_all(token.as_bytes()).and_then(|_| f.sync_all()))
     };

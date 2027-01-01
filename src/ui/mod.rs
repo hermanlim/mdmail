@@ -78,8 +78,6 @@ pub mod textin;
 pub mod timers;
 pub mod tips;
 pub mod webview;
-#[cfg(all(target_os = "linux", feature = "linux-web"))]
-mod linux_host;
 pub mod window;
 
 
@@ -93,7 +91,6 @@ pub enum Msg {
     Automation(String, std::sync::mpsc::Sender<String>),
     /// Work for the UI thread: a load that landed, a session that came up.
     Run(Box<dyn FnOnce(&mut window::Shell, &mut mdshared_ui::host::Cx<'_, Msg>) + Send>),
-    #[cfg(unix)]
     Instance(crate::instance::Request),
     /// A batch of avatar worker answers is ready.
     SenderPictures,
@@ -106,18 +103,15 @@ pub enum Msg {
 }
 
 /// Both the early loopback listener and Launch Services can post before the UI attaches.
-#[cfg(unix)]
 pub(crate) fn receive_instance_request(request: crate::instance::Request) -> bool {
     post::post(Msg::Instance(request))
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn receive_desktop_link(value: &str) -> bool {
     if !crate::protocol_links::accepts(value) { return false; }
     receive_instance_request(crate::instance::Request::Link(value.to_owned()))
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn receive_desktop_notification(
     activation: crate::notify::Activation, reminder: Option<crate::platform::macos::ReminderTarget>,
 ) {
@@ -126,7 +120,6 @@ pub(crate) fn receive_desktop_notification(
 
 /// A menu bar command from AppKit (the target in `platform/macos.m`): run it on the window's UI
 /// thread.
-#[cfg(target_os = "macos")]
 pub(crate) fn receive_menu_command(command: String) -> bool {
     post::hop(move |shell, cx| shell.menu_bar_command(cx, &command))
 }
@@ -135,12 +128,9 @@ pub(crate) fn receive_menu_command(command: String) -> bool {
 /// remembered session (see `demo::enabled`).
 pub fn run(demo: bool) -> std::io::Result<()> {
     // toasts and the taskbar group under the installed app's id (a test run keeps out of it)
-    #[cfg(windows)]
-    if !crate::automation::enabled() { crate::platform::win::set_process_app_id(); }
     // the toolkit's own shadows (toasts, the palette, the Settings dropdown, date pickers) at
     // mdmail's strength, as `elevation` casts the rest
     elevation::install();
-    #[cfg(target_os = "macos")]
     crate::platform::macos::initialize();
     let shell = window::Shell::new(demo);
     let config = mdshared_ui::host::Config::new("mdmail")
@@ -151,27 +141,14 @@ pub fn run(demo: bool) -> std::io::Result<()> {
         .icon_png(include_bytes!("../../packaging/icons/mdmail-64.png"))
         .dark(shell.dark())
         // Mail and file previews use native children when the host can embed them.
-        .native_children(cfg!(any(windows, target_os = "macos", feature = "linux-web")))
+        .native_children(true)
         // a test's window never takes the keyboard or comes to the front (`background`)
         .background(background::wanted());
     // Windows: the message pages as composition layers (`webview/win_layer.rs`): menus,
     // tooltips and dialogs draw over the live page. Not while a screen reader runs (S9).
-    #[cfg(windows)]
-    let config = {
-        let layers = webview::win_layer::wanted_at_start();
-        webview::win_layer::configure(layers);
-        config.layers(layers)
-    };
     // Linux and macOS with Servo opt-in: enable composition layers only when Servo is selected.
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "servo-reader"))]
-    let config = config.layers(webview::servo::wanted());
     // Start Servo initialization off the UI thread with a bounded timeout so the window stays
     // responsive and uses the system reader until Servo is ready (SL-02/SM-02).
-    #[cfg(feature = "servo-reader")]
-    webview::servo::warm_up();
-    #[cfg(all(target_os = "linux", feature = "linux-web"))]
-    let res = linux_host::run(config, shell);
-    #[cfg(not(all(target_os = "linux", feature = "linux-web")))]
     let res = mdshared_ui::host::run(config, shell);
     post::close();
     // later launches no longer find this instance for their mailto: links
@@ -182,9 +159,6 @@ pub fn run(demo: bool) -> std::io::Result<()> {
     if left > 0 { crate::writeq::tell_not_sent(left); }
     // Stop the Servo engine thread (bounded) after drafts, settings and queued writes have
     // flushed so SpiderMonkey tears down before `exit()` runs shared-library C++ destructors.
-    #[cfg(feature = "servo-reader")]
-    let _ = webview::servo::shutdown();
-    #[cfg(unix)]
     {
         crate::platform::unix_instance::release();
         if res.is_ok() { crate::updater::restart_after_quit()?; }

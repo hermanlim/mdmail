@@ -86,8 +86,6 @@ pub enum Timer {
     /// ahead (`window/reading.rs` `prep_ahead`).
     PrepAhead,
     /// Time limit for the WebView2 callbacks that create a reader or conversation page.
-    #[cfg(windows)]
-    WebStart,
     /// The popped-out composer window's caret blink, flash ring and tooltip wake-up.
     PopoutTick,
 }
@@ -120,9 +118,7 @@ fn task_ticks_wait_four_seconds_after_the_latest_tick() {
 }
 
 impl Timer {
-    pub const ALL: [Timer; 33 + cfg!(windows) as usize] = [Timer::PageHold, Timer::OpenHold, Timer::FrontWatch, Timer::PrepAhead, Timer::Updates, Timer::PimWake, Timer::CalImportResult, Timer::CalPeek, Timer::TaskTicks, Timer::Tip, Timer::Prefetch, Timer::Toast, Timer::FilesUndo, Timer::FilesThumb, Timer::SendWait, Timer::ScheduledFiling, Timer::QuitWait, Timer::Undo, Timer::Push, Timer::SaveLayout, Timer::DpiLayout, Timer::Search, Timer::SigninDiscovery, Timer::ServerWrite, Timer::Autosave, Timer::Reminders, Timer::MarkRead, Timer::ConvMark, Timer::Open, Timer::Shot, Timer::Risky, Timer::Badge, Timer::PopoutTick,
-        #[cfg(windows)]
-        Timer::WebStart,
+    pub const ALL: [Timer; 33] = [Timer::PageHold, Timer::OpenHold, Timer::FrontWatch, Timer::PrepAhead, Timer::Updates, Timer::PimWake, Timer::CalImportResult, Timer::CalPeek, Timer::TaskTicks, Timer::Tip, Timer::Prefetch, Timer::Toast, Timer::FilesUndo, Timer::FilesThumb, Timer::SendWait, Timer::ScheduledFiling, Timer::QuitWait, Timer::Undo, Timer::Push, Timer::SaveLayout, Timer::DpiLayout, Timer::Search, Timer::SigninDiscovery, Timer::ServerWrite, Timer::Autosave, Timer::Reminders, Timer::MarkRead, Timer::ConvMark, Timer::Open, Timer::Shot, Timer::Risky, Timer::Badge, Timer::PopoutTick,
     ];
 
     /// The host's name for it (the toolkit's own timers have other names, the search field's
@@ -162,8 +158,6 @@ impl Timer {
             Timer::FrontWatch => "mdmail.front-watch",
             Timer::PrepAhead => "mdmail.prep-ahead",
             Timer::PopoutTick => "mdmail.popout-tick",
-            #[cfg(windows)]
-            Timer::WebStart => "mdmail.web-start",
         }
     }
 
@@ -212,15 +206,11 @@ impl Timer {
             // the caller names the moment
             Timer::FrontWatch => Duration::from_millis(400),
             Timer::PopoutTick => Duration::from_millis(500),
-            #[cfg(windows)]
-            Timer::WebStart => Duration::from_secs(15),
         }
     }
 
     pub fn policy(self) -> Policy {
         match self {
-            #[cfg(windows)]
-            Timer::WebStart => Policy::Once,
             Timer::Push => Policy::Coalesce,
             Timer::SaveLayout | Timer::DpiLayout | Timer::Search | Timer::SigninDiscovery | Timer::ServerWrite | Timer::Open | Timer::Prefetch | Timer::PrepAhead => Policy::Debounce,
             Timer::Autosave | Timer::Updates => Policy::Repeat,
@@ -277,9 +267,6 @@ impl Timers {
         let t = Timer::from_name(name)?;
         let at = *self.due.get(&t)?;
         // An older host wake can already be queued when these timers are rearmed.
-        #[cfg(windows)]
-        let rearmable = matches!(t, Timer::SigninDiscovery | Timer::TaskTicks | Timer::WebStart);
-        #[cfg(not(windows))]
         let rearmable = matches!(t, Timer::SigninDiscovery | Timer::TaskTicks);
         if rearmable && now < at {
             self.changes.push(Change::Set(t, at));

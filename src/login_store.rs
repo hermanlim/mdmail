@@ -737,8 +737,6 @@ fn legacy_namespace(profile: &str, dir: &Path) -> String {
     use sha2::Digest;
     let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let path = absolute.to_string_lossy();
-    #[cfg(windows)]
-    let path = path.replace('/', "\\").to_lowercase();
     let digest = sha2::Sha256::digest(format!("{profile}\n{path}"));
     crate::hex_lower(digest)
 }
@@ -924,25 +922,6 @@ mod tests {
         assert!(store.remove(&bob).unwrap().iter().any(|row| bob.same_account(row, "account-1") && row.key == alias.key));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn failed_index_write_preserves_other_rows_and_secrets() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let b = Fake::default();
-        let tmp = Temp::new();
-        let store = Store::new(&b, "fixture", &tmp.0);
-        let first = store.save(&account("mail", "https://mx.example.test", "password"), &json!({"pass":"fixture"})).unwrap();
-        let previous = std::fs::read(&store.file).unwrap();
-        let original = store.raw(&store.target(&first.key)).unwrap();
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(3).open(&store.file).unwrap();
-        assert_eq!(store.save(&account("mail", "https://other.example.test", "password"), &json!({"pass":"other"})), Err(Error::Write));
-        assert_eq!(store.remove(&first), Err(Error::Write));
-        drop(locked);
-        assert_eq!(std::fs::read(&store.file).unwrap(), previous);
-        assert_eq!(store.raw(&store.target(&first.key)).unwrap(), original);
-        assert_eq!(b.new.borrow().keys().filter(|k| k.starts_with(&store.name("login/"))).count(), 1);
-        assert_eq!(store.read().unwrap().unwrap().rows, vec![first]);
-    }
 
     #[test]
     fn a_late_refresh_or_password_update_cannot_resurrect_a_removed_id() {
@@ -1028,25 +1007,6 @@ mod tests {
         assert_eq!(store.open().unwrap().rows, vec![kept]);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_failed_existing_index_write_rolls_back_with_or_without_an_old_credential() {
-        use std::os::windows::fs::OpenOptionsExt;
-        for entry in [json!({}), json!({"pass":"old"})] {
-            let b = Fake::default();
-            let dir = Temp::new();
-            let store = Store::new(&b, "fixture", &dir.0);
-            let row = store.save(&account("mail", "https://mx.test", "password"), &entry).unwrap();
-            let before = store.raw(&store.target(&row.key)).unwrap();
-            let locked = std::fs::OpenOptions::new().read(true).share_mode(3).open(&store.file).unwrap();
-            let mut repair = row.clone();
-            repair.kind = "oauth".into();
-            assert_eq!(store.save(&repair, &oauth("replacement")), Err(Error::Write));
-            assert_eq!(store.raw(&store.target(&row.key)).unwrap(), before);
-            drop(locked);
-            assert_eq!(store.read().unwrap().unwrap().rows, vec![row]);
-        }
-    }
 
     #[test]
     fn an_unremembered_login_keeps_its_uuid_through_new_mailbox_grants_and_index_rebuild() {

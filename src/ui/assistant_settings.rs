@@ -308,7 +308,7 @@ fn connection_rows(s: &Settings, c: &Connection, is_default: bool) -> Vec<Settin
             rows.push(row("text", &key("model"), "Model", "Enter a model name or choose from available models.", &c.model));
         }
         Kind::Claude => {
-            let exe = if cfg!(windows) { "Path to claude.exe" } else { "Path to claude" };
+            let exe = "Path to claude";
             rows.push(toggle(&key("enabled"), "Use Claude on this computer", "Use the locally installed Claude Code app and its login.", c.enabled));
             rows.push(row("text", &key(&CLAUDE_MODEL[1..]), "Model", "Enter a model Claude Code accepts or choose a suggestion.", &c.model));
             rows.push(row("text", &key("path"), exe, "Optional. Leave blank to find Claude Code automatically.", &c.path));

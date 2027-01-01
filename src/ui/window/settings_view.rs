@@ -606,7 +606,6 @@ impl Shell {
     }
 
     fn settings_quit_stays(&mut self) {
-        #[cfg(unix)]
         crate::updater::cancel_restart();
     }
 
@@ -1124,13 +1123,6 @@ impl Shell {
         }
     }
 
-    #[cfg(windows)]
-    pub(crate) fn finish_update_install(&mut self, cx: &mut Cx<'_, Msg>, result: Result<(), String>) {
-        match result {
-            Ok(()) => self.quit_after_update(cx),
-            Err(e) => { self.status = e.as_error(); self.refresh_update_settings(cx); }
-        }
-    }
 
     /// About's Restart to update, once nothing unsaved is left in Settings: the install starts,
     /// and its end quits (`finish_update_install`).
@@ -1147,18 +1139,6 @@ impl Shell {
     }
 
     pub(crate) fn refresh_update_settings(&mut self, cx: &mut Cx<'_, Msg>) {
-        #[cfg(windows)]
-        {
-            let state = crate::updater::state();
-            let ready = state.status == crate::updater::Status::Ready;
-            let approved = ready && crate::updater::Pending::load().is_some_and(|p| p.approved);
-            // a line with an action on screen (Retry, Undo) is not replaced: the notice waits for the next refresh
-            let busy = self.status.action().is_some();
-            if let Some(notice) = update_ready_notice(&mut self.toasts.update_announced, ready && !approved && !busy, &state.target) {
-                self.status = notice;
-                cx.request_redraw_all();
-            }
-        }
         if self.reload_update_page() { cx.request_redraw_all(); }
     }
 
@@ -2120,11 +2100,6 @@ impl Shell {
             "desktop.update.check" => {
                 if crate::updater::enabled() { crate::updater::check(true); }
                 else { self.status = crate::updater::NOT_THIS_PROFILE.as_warning(); }
-                self.refresh_update_settings(cx);
-            }
-            #[cfg(windows)]
-            "desktop.update.later" => {
-                if let Err(e) = crate::updater::approve_next_start() { self.status = e.as_error(); }
                 self.refresh_update_settings(cx);
             }
             "desktop.update.download" => crate::platform::open_url(&crate::updater::download_page()),
@@ -3731,29 +3706,6 @@ mod tests {
         assert!(update_ready_notice(&mut seen, true, "2.0.1").is_some(), "a newer one is new");
     }
 
-    #[cfg(windows)] // the updater state is injectable only in the Windows updater (unix has its own)
-    #[test]
-    fn the_updater_callback_reloads_the_open_about_page_in_every_state() {
-        use super::*;
-        use crate::updater::Status;
-        let _files = settings::TEST_FILES.lock().unwrap_or_else(|e| e.into_inner());
-        let _scope = settings::CacheScope::new();
-        let mut sh = Shell::new(true);
-        let mut page = Page::new(false, settings::Account::default());
-        assert!(page.open_id(settings::page::ABOUT));
-        assert_eq!(page.tab_id(), settings::page::ABOUT);
-        sh.settings_page = Some(page);
-        // (a test run is never the default profile, so the row itself is a note here; the callback's
-        // reaching the open page is what is pinned)
-        for status in [Status::Checking, Status::UpToDate, Status::Available, Status::Ready, Status::Error("offline".into()), Status::Idle] {
-            crate::updater::set_state_for_test(status.clone(), "9.9.9");
-            assert!(sh.reload_update_page(), "{status:?}: the open page is read again");
-        }
-        crate::updater::set_state_for_test(Status::Idle, "");
-        // another page open: nothing to read again
-        sh.settings_page.as_mut().unwrap().open_id("composing");
-        assert!(!sh.reload_update_page());
-    }
 
     #[test]
     fn escape_dismisses_an_open_menu_before_clearing_status() {

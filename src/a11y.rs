@@ -40,25 +40,6 @@ pub fn font_scale(size: &str) -> f32 {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct System { pub high_contrast: bool, pub reduce_motion: bool }
 
-#[cfg(windows)]
-mod win {
-    #[repr(C)]
-    struct HighContrast { size: u32, flags: u32, scheme: *mut u16 }
-    #[link(name = "user32")]
-    extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut core::ffi::c_void, ini: u32) -> i32;
-    }
-    pub fn high_contrast() -> bool {
-        let mut hc = HighContrast { size: std::mem::size_of::<HighContrast>() as u32, flags: 0, scheme: std::ptr::null_mut() };
-        // SPI_GETHIGHCONTRAST, HCF_HIGHCONTRASTON
-        unsafe { SystemParametersInfoW(0x0042, hc.size, &mut hc as *mut _ as *mut _, 0) != 0 && hc.flags & 1 != 0 }
-    }
-    pub fn animations_off() -> bool {
-        let mut on: i32 = 1;
-        // SPI_GETCLIENTAREAANIMATION ("Animation effects" in Windows settings)
-        unsafe { SystemParametersInfoW(0x1042, 0, &mut on as *mut _ as *mut _, 0) != 0 && on == 0 }
-    }
-}
 
 /// How long a reading of the Windows settings is used before they are asked again; the window
 /// coming to the front asks at once ([`System::refresh`]), as that is when the user is back from
@@ -83,9 +64,6 @@ impl System {
         s
     }
 
-    #[cfg(windows)]
-    fn read() -> System { System { high_contrast: win::high_contrast(), reduce_motion: win::animations_off() } }
-    #[cfg(not(windows))]
     fn read() -> System { System::default() }
 }
 

@@ -109,7 +109,7 @@ pub fn chosen_tone(prefs: &crate::settings::Settings) -> Tone {
 /// takes the Windows event name notify-rust parses (`Default`, `IM`, `Mail`, `Reminder`, `SMS`),
 /// other platforms the freedesktop name.
 pub fn desktop_sound_name(tone: Tone) -> &'static str {
-    if cfg!(windows) { tone.win_name() } else { tone.freedesktop_name() }
+    tone.freedesktop_name()
 }
 
 /// Bulwark's v9 migration (settings-store.ts:2581-2585) for a settings file that is not
@@ -440,10 +440,7 @@ fn keep_live<T>(live: &mut Vec<(String, T)>, key: String, value: T, cap: usize) 
 pub fn show(n: Note) { display(n, sys::show); }
 
 pub(crate) fn show_reminder(n: Note, due: &crate::reminders::Due) {
-    #[cfg(target_os = "macos")]
     display(n, |n| crate::platform::macos::notify_reminder(n, due));
-    #[cfg(not(target_os = "macos"))]
-    { let _ = due; show(n); }
 }
 
 fn display(n: Note, send: impl FnOnce(Note)) {
@@ -458,86 +455,14 @@ fn display(n: Note, send: impl FnOnce(Note)) {
     send(n);
 }
 
-#[cfg(windows)]
-mod sys {
-    use super::*;
-    use windows::core::HSTRING;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
-    use windows::core::Interface;
 
-    /// PowerShell's id: Windows shows toasts for it on every machine (what notify-rust uses).
-    const POWERSHELL_APP_ID: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
-
-    /// The toast objects stay alive while they can still be clicked: for the process, not for
-    /// the thread that showed them (a worker that ends at once).
-    /// One per tag and group ([`keep_live`]).
-    static LIVE: Mutex<Vec<(String, ToastNotification)>> = Mutex::new(Vec::new());
-
-    pub fn app_id() -> &'static str {
-        if crate::platform::win::app_id_registered() { crate::platform::win::APP_ID } else { POWERSHELL_APP_ID }
-    }
-
-    pub fn show(n: Note) {
-        let xml = toast_xml(&n);
-        let res = (|| -> windows::core::Result<()> {
-            let doc = XmlDocument::new()?;
-            doc.LoadXml(&HSTRING::from(xml))?;
-            let toast = ToastNotification::CreateToastNotification(&doc)?;
-            // a tag is at most 64 characters
-            let tag: String = n.id.chars().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect();
-            let group: String = n.group.chars().take(64).collect();
-            toast.SetTag(&HSTRING::from(tag.as_str()))?;
-            toast.SetGroup(&HSTRING::from(group.as_str()))?;
-            toast.Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<windows::core::IInspectable>| {
-                if let Some(a) = args.as_ref().and_then(|i| i.cast::<ToastActivatedEventArgs>().ok()).and_then(|a| a.Arguments().ok()) {
-                    activate(decode(&a.to_string()));
-                }
-                Ok(())
-            }))?;
-            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id()))?.Show(&toast)?;
-            keep_live(&mut LIVE.lock().unwrap_or_else(|e| e.into_inner()), format!("{group}\n{tag}"), toast, LIVE_MAX);
-            Ok(())
-        })();
-        if res.is_err() {
-            // a Windows without the toast platform: the plain notification from before
-            let _ = notify_rust::Notification::new().appname("mdmail").summary(&n.title).body(&n.body).show();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
 mod sys {
     pub(super) use crate::platform::macos::notify as show;
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-mod sys {
-    use super::*;
-
-    pub fn show(n: Note) {
-        std::thread::spawn(move || {
-            let mut x = notify_rust::Notification::new();
-            x.appname("mdmail").summary(&n.title).body(&n.body).icon("mdmail");
-            if n.sound { x.sound_name(n.tone.freedesktop_name()); }
-            if n.group.starts_with("mail:") { x.hint(notify_rust::Hint::Category("email.arrived".into())); }
-            // "default" is a click on the notification itself
-            x.action("default", "Open");
-            for (id, label) in &n.actions { x.action(id, label); }
-            let Ok(handle) = x.show() else { return };
-            let context = n.context.clone();
-            handle.wait_for_action(move |action| {
-                if action == "__closed" { return; }
-                let action = if action == "default" { "open" } else { action };
-                activate(Activation { action: action.to_string(), context: context.clone() });
-            });
-        });
-    }
-}
 
 /// The toast's XML (Windows): the click hands back "open|context", each button "id|context".
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn toast_xml(n: &Note) -> String {
     let x = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let mut body = String::new();
@@ -894,12 +819,12 @@ mod tests {
         // notify-rust: Windows takes the event name it parses, elsewhere the freedesktop name
         for t in Tone::ALL {
             let name = desktop_sound_name(t);
-            assert_eq!(name, if cfg!(windows) { t.win_name() } else { t.freedesktop_name() });
+            assert_eq!(name, t.freedesktop_name());
             assert!(!name.is_empty());
         }
         // the names notify-rust's Windows parser knows (`Sound::from_str`)
-        assert_eq!(desktop_sound_name(Tone::Involved), if cfg!(windows) { "Mail" } else { "message-new-email" });
-        assert_eq!(desktop_sound_name(Tone::Beep), if cfg!(windows) { "Default" } else { "bell" });
+        assert_eq!(desktop_sound_name(Tone::Involved), "message-new-email");
+        assert_eq!(desktop_sound_name(Tone::Beep), "bell");
     }
 
     #[test]

@@ -112,12 +112,6 @@ pub fn command(line: &str) -> String {
             "ok".into()
         }
         "rx-banners" => crate::reader::probe(),
-        #[cfg(feature = "automation-writes")]
-        "rx-import" => writes::automation_import(a.get(1).copied().unwrap_or("").trim()),
-        #[cfg(feature = "automation-writes")]
-        "rx-find" => writes::automation_find(a.get(1).copied().unwrap_or("").trim()),
-        #[cfg(feature = "automation-writes")]
-        "rx-destroy" => writes::automation_destroy(a.get(1).copied().unwrap_or("")),
         "notes" => serde_json::to_string(&crate::notify::SHOWN.lock().unwrap().iter().map(|n| serde_json::json!({
             "id": n.id, "group": n.group, "title": n.title, "body": n.body, "context": n.context,
             "actions": n.actions.iter().map(|a| a.0.clone()).collect::<Vec<_>>()})).collect::<Vec<_>>()).unwrap_or_default(),
@@ -132,56 +126,3 @@ pub fn command(line: &str) -> String {
     }
 }
 
-#[cfg(feature = "automation-writes")]
-mod writes {
-    use serde_json::json;
-
-    /// The test account the automation channel may write to.
-    pub const TEST_ACCOUNT: &str = "mail@example.org";
-
-    fn test_client() -> Result<crate::jmap::Client, String> {
-        if !super::enabled() || crate::profile::is_default(crate::profile::current()) { return Err("test profile required".into()); }
-        let v = crate::oauth::remembered().ok_or("not signed in")?;
-        if !v["user"].as_str().is_some_and(|u| u.eq_ignore_ascii_case(TEST_ACCOUNT)) {
-            return Err(format!("refused: the remembered account is not {TEST_ACCOUNT}"));
-        }
-        let c = crate::restore::connect(&v)?;
-        if !c.username.eq_ignore_ascii_case(TEST_ACCOUNT) { return Err(format!("refused: the active account is not {TEST_ACCOUNT}")); }
-        Ok(c)
-    }
-
-    /// `rx-import PATH`: import an .eml into the test account's Inbox (Email/import, nothing sent).
-    pub fn automation_import(path: &str) -> String {
-        let res = (|| -> Result<String, String> {
-            let c = test_client()?;
-            let data = std::fs::read(path).map_err(|e| e.to_string())?;
-            let (blob, _) = c.upload(data, "message/rfc822")?;
-            let inbox = c.role_ids()?.get("inbox").cloned().ok_or("no inbox")?;
-            let r = c.call(json!([["Email/import", {"accountId": c.account, "emails": {"m": {"blobId": blob, "mailboxIds": {inbox: true}, "keywords": {}}}}, "i"]]))?;
-            let id = r[0][1]["created"]["m"]["id"].as_str().map(String::from).ok_or_else(|| crate::jmap::set_error(&r[0][1]["notCreated"]["m"]))?;
-            Ok(id)
-        })();
-        match res { Ok(id) => format!("imported {id}"), Err(e) => format!("error {e}") }
-    }
-
-    /// `rx-find TEXT`: ids of the test account's messages whose subject contains TEXT (read-only).
-    pub fn automation_find(text: &str) -> String {
-        let res = (|| -> Result<Vec<String>, String> {
-            let c = test_client()?;
-            let r = c.call(json!([["Email/query", {"accountId": c.account, "filter": {"subject": text}, "limit": 50}, "q"]]))?;
-            Ok(r[0][1]["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
-        })();
-        match res { Ok(v) => v.join(" "), Err(e) => format!("error {e}") }
-    }
-
-    /// `rx-destroy ID…`: delete test messages for good (test account only).
-    pub fn automation_destroy(ids: &str) -> String {
-        let res = (|| -> Result<usize, String> {
-            let c = test_client()?;
-            let ids: Vec<String> = ids.split_whitespace().map(String::from).collect();
-            if ids.is_empty() { return Ok(0); }
-            c.destroy(&ids)
-        })();
-        match res { Ok(n) => format!("destroyed {n}"), Err(e) => format!("error {e}") }
-    }
-}

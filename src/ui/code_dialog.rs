@@ -119,17 +119,11 @@ impl InputTime {
     pub fn new(now: Instant, tick: Option<u32>) -> Self { Self { now, tick } }
 
     pub fn native(now: Instant) -> Self {
-        #[cfg(windows)]
-        let tick = Some(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32);
-        #[cfg(not(windows))]
         let tick = None;
         Self::new(now, tick)
     }
 
     pub(crate) fn frame(now: Instant) -> Self {
-        #[cfg(windows)]
-        let tick = Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount() });
-        #[cfg(not(windows))]
         let tick = None;
         Self::new(now, tick)
     }
@@ -222,12 +216,6 @@ impl CodeDialog {
             FrameAction::Redraw => return true,
             FrameAction::Confirm => {}
         }
-        #[cfg(windows)]
-        let (tick, double_click_ms) = unsafe {
-            use windows::Win32::{System::SystemInformation::GetTickCount, UI::Input::KeyboardAndMouse::GetDoubleClickTime};
-            (Some(GetTickCount()), GetDoubleClickTime())
-        };
-        #[cfg(not(windows))]
         let (tick, double_click_ms) = (None, 0);
         self.confirm_frame(InputTime::new(Instant::now(), tick), double_click_ms, pointer);
         false
@@ -556,40 +544,18 @@ pub(super) fn copy_dialog(cw: f32, ch: f32) -> super::dialog::Dialog {
     super::confirm::dialog(TITLE, "", "Copy", super::confirm::Tone::Careful).width(cw).content(ch - 56.0 - 20.0 - overlay::DIALOG_FOOTER)
 }
 
-#[cfg(windows)]
-fn hwnd(window: &winit::window::Window) -> Option<windows::Win32::Foundation::HWND> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
-    Some(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _))
-}
 
 pub fn native_keyboard(window: &winit::window::Window) -> bool {
-    #[cfg(windows)]
-    { hwnd(window).is_some_and(|parent| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == parent }) }
-    #[cfg(not(windows))]
     { window.has_focus() }
 }
 
 pub fn native_pointer(window: &winit::window::Window, scale: f32) -> Option<(f32, f32)> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient, UI::WindowsAndMessaging::GetCursorPos};
-        let mut pt = POINT::default();
-        let hwnd = hwnd(window)?;
-        unsafe { GetCursorPos(&mut pt).ok()?; if !ScreenToClient(hwnd, &mut pt).as_bool() { return None; } }
-        Some((pt.x as f32 / scale, pt.y as f32 / scale))
-    }
-    #[cfg(not(windows))]
     { let _ = (window, scale); None }
 }
 
 /// Softbuffer may report success without checking BitBlt. A changing sample in the opaque
 /// code box verifies that the current blit reached the Win32 client surface.
 pub(crate) struct FrameSample {
-    #[cfg(windows)]
-    pixel: (i32, i32),
-    #[cfg(windows)]
-    color: [u8; 3],
 }
 
 impl FrameSample {
@@ -598,41 +564,10 @@ impl FrameSample {
     }
 
     pub(crate) fn paint_at(p: &mut Painter, x: f32, y: f32, scale: f32, field: [u8; 3]) -> Self {
-        #[cfg(windows)]
-        {
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let color = [field[0] ^ ((n & 7) + 1) as u8, field[1] ^ ((n >> 3) & 15) as u8,
-                field[2] ^ ((n >> 7) & 15) as u8];
-            let x = (x * scale).round();
-            let y = (y * scale).round();
-            p.fill(Rect::new((x - 1.0) / scale, (y - 1.0) / scale, 3.0 / scale, 3.0 / scale), color);
-            Self { pixel: (x as i32, y as i32), color }
-        }
-        #[cfg(not(windows))]
         { let _ = (p, x, y, scale, field); Self {} }
     }
 
     pub(crate) fn verified(&self, window: &winit::window::Window) -> bool {
-        #[cfg(windows)]
-        {
-            use windows::Win32::{Foundation::POINT, Graphics::Gdi::{ClientToScreen, GetDC, GetPixel, ReleaseDC},
-                UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, WindowFromPoint}};
-            let Some(hwnd) = hwnd(window) else { return false };
-            unsafe {
-                if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() { return false; }
-                let mut screen = POINT { x: self.pixel.0, y: self.pixel.1 };
-                if !ClientToScreen(hwnd, &mut screen).as_bool() || WindowFromPoint(screen) != hwnd { return false; }
-                let dc = GetDC(Some(hwnd));
-                if dc.is_invalid() { return false; }
-                let sample = GetPixel(dc, self.pixel.0, self.pixel.1).0;
-                ReleaseDC(Some(hwnd), dc);
-                let [r, g, b] = self.color.map(u32::from);
-                sample == (r | (g << 8) | (b << 16))
-            }
-        }
-        #[cfg(not(windows))]
         { let _ = window; true }
     }
 }

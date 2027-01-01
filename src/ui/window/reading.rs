@@ -411,8 +411,6 @@ pub(super) const DELETE_CONVERSATION: &str = "delete-conversation";
 pub enum Purpose { Cover, Shot }
 
 /// How far a popup's shadow reaches past its rectangle (logical px): a page under it is parked.
-#[cfg(not(target_os = "macos"))]
-const COVER_SHADOW: f32 = 18.0;
 
 /// What the open popups paint over: their rectangles, or the whole window (`scrim`: a dialog, or
 /// a popup whose rectangle is not known yet). Only the HTML views it meets are parked.
@@ -503,17 +501,9 @@ pub struct Rx {
     pub page_asked: Option<[u8; 3]>,
     pub shell_ready: bool,
     pub web_error: Option<String>,
-    #[cfg(windows)]
-    pub(super) web_start: Option<(u32, webview::win_layer::LayerStartup)>,
     /// How many times `Timer::WebStart` ran out while the current start went on, and how many
     /// starts were given up for being slow (`slow_web_start`): a slow start is not a failure.
-    #[cfg(windows)]
-    pub(super) web_start_waits: u32,
-    #[cfg(windows)]
-    pub(super) web_start_dropped: u32,
     /// A start was dropped: none starts again (reader or card page) until a message is opened.
-    #[cfg(windows)]
-    pub(super) web_start_held: bool,
     /// The next show of this message keeps its links off (a reload, an attached .eml).
     pub carry: Option<String>,
     /// Banners closed for the open message.
@@ -538,7 +528,6 @@ pub struct Rx {
     pub(super) web_cover: WebCover,
     /// Input arrived while the pages lingered under a closing popup: they come back at once.
     pub linger_cut: bool,
-    #[cfg(target_os = "macos")]
     first_search_edit_place: Option<Place>,
     /// The pages' shows when they were parked (`Shell::page_shows`): one shown again while
     /// parked has a stale still, so the pages come back rather than linger under it.
@@ -614,8 +603,6 @@ pub struct Rx {
     /// The conversation's card pages and what its cards wait for (`window/thread_web.rs`).
     pub cards: super::thread_web::Pool,
     /// Layers: where the pointer is among the pages (`window/layers.rs`).
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) page_ptr: super::layers::PagePointer,
     /// True while replaying a `WebEvent::Key` into `Shell::event` so `servo_keys` does not
     /// re-intercept a page-originated accelerator or single-key shortcut into an infinite loop.
     pub(super) web_key_replay: bool,
@@ -824,19 +811,9 @@ impl Shell {
     /// The view, made on first use. False: there is none here (the text shows).
     pub(super) fn web_ok(&mut self, cx: &mut Cx<'_, Msg>) -> bool {
         if self.web.is_none() && self.rx.web_error.is_none() {
-            #[cfg(windows)]
-            if self.start_reader_layer(cx, 0) { return false; }
             // On Linux without an available system child webview (Servo-only builds or Wayland),
             // Servo's off-thread startup is transient: show plain text while it initializes and
             // never record "initializing" as a permanent `web_error` (SL-10).
-            #[cfg(all(target_os = "linux", feature = "servo-reader"))]
-            if webview::servo_pages() && !webview::servo_ready() {
-                webview::servo::warm_up();
-                let has_system_web = cfg!(feature = "linux-web") && cx.child_window_capabilities().embedding;
-                if !has_system_web && webview::servo_starting() {
-                    return false;
-                }
-            }
             match MailWeb::create(cx) {
                 // a new page knows nothing of the conversation or its scroll: told again (M3)
                 Ok(w) => {
@@ -859,126 +836,15 @@ impl Shell {
     /// Main reader and card pages share one in-flight startup. The text stays
     /// usable until the page is ready. Files and the windowed accessibility path
     /// still use their own builders.
-    #[cfg(windows)]
-    pub(super) fn start_reader_layer(&mut self, cx: &mut Cx<'_, Msg>, tag: u32) -> bool {
-        use webview::win_layer;
-        if !win_layer::wanted() { return false; }
-        // Only skip async WebView2 startup once Servo is actually ready; while Servo is still
-        // initializing off-thread, warm it up and let WebView2 start asynchronously (SL-09).
-        #[cfg(feature = "servo-reader")]
-        if webview::servo_pages() {
-            if webview::servo_ready() && !webview::servo::at_capacity() { return false; }
-            webview::servo::warm_up();
-        }
-        let can = cx.layer_capabilities();
-        if !can.embedding || !can.system { return false; }
-        if self.rx.web_start.is_some() || self.rx.web_start_held { return true; }
-        let bg = webview::rgb_of(&crate::mailview::reader_bg());
-        match win_layer::LayerStartup::start(cx, bg) {
-            Ok(startup) => {
-                self.rx.web_start = Some((tag, startup));
-                self.rx.web_start_waits = 0;
-                self.timers.arm_in(Timer::WebStart, cx.now(), web_start_wait());
-            }
-            Err(error) => self.reader_web_start_failed(tag, error),
-        }
-        true
-    }
 
-    #[cfg(windows)]
-    pub(crate) fn reader_web_start_wake(&mut self, cx: &mut Cx<'_, Msg>) {
-        let Some((tag, startup)) = self.rx.web_start.as_mut() else { return };
-        let tag = *tag;
-        let result = match startup.poll() {
-            Ok(None) => return,
-            Ok(Some(ready)) if webview::win_layer::wanted() => MailWeb::from_ready(cx, tag, ready),
-            Ok(Some(_)) => Err("The window changed its HTML view while the page was starting.".into()),
-            Err(error) => Err(error),
-        };
-        self.rx.web_start = None;
-        self.timers.cancel(Timer::WebStart);
-        if result.is_ok() {
-            // a start that was slow said so: that line goes once the view is there, and starts
-            // given up before it no longer count against a later one
-            self.status.clear_answered(SLOW_WEB_START, 0);
-            self.rx.web_start_dropped = 0;
-        }
-        match result {
-            Ok(web) if tag == 0 => {
-                self.rx.web_gen = web.reader_gen();
-                self.web = Some(web);
-                self.rx.shell_ready = false;
-                self.rx.cards.main_page_replaced();
-            }
-            Ok(web) if self.reader.conv.is_some() => { self.install_card_web(tag, web); }
-            Ok(web) => web.forget(cx),
-            Err(error) => self.reader_web_start_failed(tag, error),
-        }
-        self.reader_resume_html(cx);
-    }
 
     /// `Timer::WebStart` ran out: WebView2 has not finished starting. A slow start (a cold boot,
     /// a slow disk, antivirus reading the runtime) is waited for while the message shows as text,
     /// and the page takes over when it is ready (`reader_web_start_wake`). A start that never
     /// finishes is given up and tried again with the next message opened; only after
     /// `WEB_START_TRIES` such starts does the text stay for the session.
-    #[cfg(windows)]
-    pub(super) fn reader_web_start_timeout(&mut self, cx: &mut Cx<'_, Msg>) {
-        let Some((tag, _)) = self.rx.web_start.as_ref() else { return };
-        let tag = *tag;
-        self.rx.web_start_waits += 1;
-        match slow_web_start(self.rx.web_start_waits, self.rx.web_start_dropped) {
-            SlowWebStart::Wait => {
-                webview::win_layer::trace_start("slow", &format!("still starting after {} waits", self.rx.web_start_waits));
-                // (a line about something that went wrong stays)
-                if self.rx.web_start_waits == 1 && tag == 0 && !self.status.is_problem() {
-                    self.status = "The HTML view is slow to start. Messages show as text until it is ready."
-                        .as_info().tied(SLOW_WEB_START, 0);
-                }
-                self.timers.arm_in(Timer::WebStart, cx.now(), web_start_wait());
-                // the line shows, and conversation cards go to their text (`cards_web_ok`)
-                cx.request_redraw_all();
-            }
-            SlowWebStart::Drop => {
-                webview::win_layer::trace_start("dropped", "not ready; tried again with the next message");
-                self.rx.web_start = None;
-                self.rx.web_start_dropped += 1;
-                self.rx.web_start_held = true;
-                if self.status.clear_answered(SLOW_WEB_START, 0) {
-                    self.status = "The HTML view did not start. Messages show as text; it tries again with the next message you open."
-                        .as_info().tied(SLOW_WEB_START, 0);
-                }
-                cx.request_redraw_all();
-            }
-            SlowWebStart::Fail => {
-                self.rx.web_start = None;
-                self.status.clear_answered(SLOW_WEB_START, 0);
-                self.reader_web_start_failed(tag, "WebView2 did not finish starting.".into());
-                self.reader_resume_html(cx);
-            }
-        }
-    }
 
-    #[cfg(any(windows, feature = "servo-reader"))]
-    pub(super) fn reader_resume_html(&mut self, cx: &mut Cx<'_, Msg>) {
-        // Make the page for the message currently open, even if selection changed during startup.
-        if self.reader.is_ready() && crate::current_state().is_some_and(|(html, ..)| html) && !self.reader.html {
-            self.reader.html = self.web_ok(cx);
-            if self.reader.html { self.show_page(); }
-        }
-        cx.request_redraw_all();
-    }
 
-    #[cfg(windows)]
-    fn reader_web_start_failed(&mut self, tag: u32, error: String) {
-        webview::win_layer::trace_start("failed", &error);
-        if tag == 0 {
-            self.status = web_start_failed(&error);
-            self.rx.web_error = Some(error);
-        } else {
-            self.card_web_start_failed(error);
-        }
-    }
 
     /// A page's event while an account change runs: what a page may do then is nothing, except
     /// that Escape cancels the change. True when the event is spent.
@@ -992,7 +858,6 @@ impl Shell {
 
     /// What the view said, filtered by the emitting reader's generation (SL-16): queued
     /// callbacks from a retired reader are dropped instead of mutating the active reader.
-    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
     pub(crate) fn web_event_for(&mut self, cx: &mut Cx<'_, Msg>, reader_gen: u64, ev: WebEvent) {
         if !web_event_accepts_gen(self.rx.web_gen, reader_gen) { return; }
         self.web_event(cx, ev);
@@ -1037,7 +902,7 @@ impl Shell {
                 if let Some(w) = self.web.as_mut() {
                     w.shell_loaded();
                     // WebView2 paints a kept page only while it draws it (`stow` in the shell)
-                    if cfg!(windows) && !w.is_servo() { w.script("window.__bb.keepPaint(true)"); }
+                    
                     // Servo keeps only pages made ahead (`keepShown` in the shell)
                     let servo = w.is_servo();
                     if servo { w.script("window.__bb.keepShown(false)"); }
@@ -1077,8 +942,6 @@ impl Shell {
                 if !self.background {
                     let web = self.body.key_card.as_deref().and_then(|id| self.card_page_web(id)).or(self.web.as_ref());
                     if let Some(w) = web { w.focus(false); }
-                    #[cfg(target_os = "linux")]
-                    cx.window().focus_window();
                 }
                 self.focus_next_pane(cx, mods.shift);
             }
@@ -1088,10 +951,6 @@ impl Shell {
                 self.run_with_web_key_replay(|sh| {
                     sh.event(cx, Event::Key(press));
                 });
-                #[cfg(feature = "servo-reader")]
-                if self.focus.focused() != Some(Fid::Reader) || !self.reader_shown() || self.composer.is_some() {
-                    self.blur_servo_pages();
-                }
             }
             WebEvent::Link(url) => { self.engage_reader(); self.follow_link(cx, &url); }
             WebEvent::RiskyLink(url, text) => { self.engage_reader(); self.follow_checked_link(cx, &url, &text, crate::mailview::links_off()); }
@@ -1754,9 +1613,6 @@ impl Shell {
     /// What the open message's slot shows while its page is held (`held_ground`), for the draw.
     pub(super) fn reader_ground(&self) -> Option<[u8; 3]> {
         if !self.page_layered() { return None; }
-        #[cfg(any(windows, feature = "servo-reader"))]
-        let last = self.rx.page_on.as_ref().and(self.web.as_ref()).map(MailWeb::ground);
-        #[cfg(not(any(windows, feature = "servo-reader")))]
         let last = None;
         held_ground(&self.reader.shown, self.reader.web_waiting, self.reader.web_fresh, self.rx.page_asked, last)
     }
@@ -1769,9 +1625,6 @@ impl Shell {
 
     /// The open message's page is a composition layer that can be held.
     fn page_layered(&self) -> bool {
-        #[cfg(any(windows, feature = "servo-reader"))]
-        { self.web.as_ref().is_some_and(MailWeb::can_hold) }
-        #[cfg(not(any(windows, feature = "servo-reader")))]
         { false }
     }
 
@@ -1845,29 +1698,11 @@ impl Shell {
             rects.extend(self.files.page.as_ref().and_then(crate::ui::files_page::Page::edit_menu_rect));
         }
         rects.retain(|r| r.w > 0.0 && r.h > 0.0);
-        #[cfg(target_os = "macos")]
         let scrim = popups.modal || self.composer_modal();
         // a popup whose rectangle is not known (yet) covers everything, as all popups did before
-        #[cfg(not(target_os = "macos"))]
-        let scrim = {
-            let unknown = self.menu.as_ref().is_some_and(|m| m.panel_rects().iter().all(|r| r.w <= 0.0 || r.h <= 0.0))
-                || (self.search_input.menu_open() && self.search_input.edit_menu_bounds().is_none())
-                || (self.sx.panel_menu_open() && self.sx.edit_menu_rects().next().is_none())
-                || self.sx.panel.as_ref().is_some_and(|panel| panel.rect.w <= 0.0 || panel.rect.h <= 0.0)
-                || (self.view == RailItem::Mail && self.composer.as_ref().is_some_and(|k| k.any_menu_open() && k.edit_menu_rects().next().is_none()))
-                || (self.signed_out() && popups.field_menu)
-                || self.text_menu_open()
-                || self.ai_settings_popover_open()
-                || (self.ov.centre.is_some() && self.centre_rect_now().w <= 0.0)
-                || (self.file_drop.refusal.is_some() && rects.is_empty());
-            // the popups' shadows reach a little past their rectangles
-            for r in rects.iter_mut() { *r = Rect::new(r.x - COVER_SHADOW, r.y - COVER_SHADOW, r.w + 2.0 * COVER_SHADOW, r.h + 2.0 * COVER_SHADOW); }
-            popups.modal || self.composer_modal() || unknown
-        };
         WebCover { scrim, rects }
     }
 
-    #[cfg(target_os = "macos")]
     fn set_mac_web_cover(&mut self, cover: WebCover) -> bool {
         let open = !cover.is_empty();
         let mut changed = false;
@@ -1886,14 +1721,12 @@ impl Shell {
         changed
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn prepare_mac_web_cover(&mut self, p: &mut Painter, w: f32, h: f32) {
         self.set_mac_web_cover(self.web_overlays(p, w, h));
     }
 
     /// Field menus and other overlays can gain their bounds while drawing. Commit the final
     /// geometry before the native placements, and repaint any new placeholders on the next frame.
-    #[cfg(target_os = "macos")]
     pub(super) fn finish_mac_web_cover(&mut self, cx: &mut Cx<'_, Msg>, p: &mut Painter, w: f32, h: f32) {
         let cover = self.web_overlays(p, w, h);
         let open = !cover.is_empty();
@@ -1905,7 +1738,6 @@ impl Shell {
         if changed || reader_changed { cx.request_redraw_all(); }
     }
 
-    #[cfg(target_os = "macos")]
     fn mac_reader_covered(&self) -> bool {
         self.web.as_ref().is_some_and(|w| !w.layered())
             && self.reader.web_slot().is_some_and(|slot| self.rx.web_cover.covers(slot))
@@ -1926,26 +1758,9 @@ impl Shell {
     /// After drawing: popups that gained (or changed) their rectangles while drawing (a menu's
     /// first frame, the Filters panel) cover the pages they meet now, on this frame's slots, before
     /// the pages are placed; the stills show from the next frame.
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn finish_web_cover(&mut self, cx: &mut Cx<'_, Msg>, p: &mut Painter, w: f32, h: f32) {
-        let cover = self.web_overlays(p, w, h);
-        if cover.is_empty() || cover == self.rx.web_cover { return; }
-        if self.rx.web_cover.is_empty() { self.rx.parked_shows = self.page_shows(); }
-        self.rx.open_last = true;
-        self.rx.linger_cut = false;
-        self.rx.web_cover = cover;
-        let covered = self.web.as_ref().is_some_and(|w| !w.layered())
-            && self.reader.web_slot().is_some_and(|slot| self.rx.web_cover.covers(slot));
-        let cards = self.reader.covered_cards.clone();
-        let was = self.rx.covered;
-        self.update_web_cover(cx, covered);
-        // only a change of what is covered is drawn again (no loop when the two passes differ)
-        if was != covered || cards != self.reader.covered_cards { cx.request_redraw_all(); }
-    }
 
     /// Capture the last frame before parking a child under an overlay.
     pub(super) fn web_before_draw(&mut self, cx: &mut Cx<'_, Msg>, _p: &mut Painter, _w: f32, _h: f32) {
-        #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
         if self.web.as_ref().is_some_and(MailWeb::process_failed) {
             if let Some(web) = self.web.take() { web.forget(cx); }
             self.rx.web_gen = webview::next_reader_gen();
@@ -1957,26 +1772,9 @@ impl Shell {
             self.rx.place = None;
             self.rx.preview = None;
         }
-        #[cfg(any(target_os = "macos", all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader"))))]
         self.retire_failed_card_views(cx);
         // the page is a native child: left in place it would hide a popup and take its pointer.
         // Only the pages a popup meets are parked (with their stills); the others stay live.
-        #[cfg(not(target_os = "macos"))]
-        let covered = {
-            let cover = self.web_overlays(_p, _w, _h);
-            let open = !cover.is_empty();
-            // keep the stills under a fading popup unless the pages changed since capture or
-            // input came for them (`linger_cut`)
-            let lingering = !open && !self.rx.web_cover.is_empty() && (self.rx.open_last || self.popup_fading())
-                && self.page_shows() == self.rx.parked_shows && !self.rx.linger_cut;
-            if open && self.rx.web_cover.is_empty() { self.rx.parked_shows = self.page_shows(); }
-            self.rx.open_last = open;
-            if open || !lingering { self.rx.linger_cut = false; }
-            if open { self.rx.web_cover = cover; } else if !lingering { self.rx.web_cover = WebCover::default(); }
-            self.web.as_ref().is_some_and(|w| !w.layered())
-                && self.reader.web_slot().is_some_and(|slot| self.rx.web_cover.covers(slot))
-        };
-        #[cfg(target_os = "macos")]
         let covered = self.mac_reader_covered();
         self.update_web_cover(cx, covered);
     }
@@ -2006,17 +1804,12 @@ impl Shell {
             self.reader.show_still = false;
             if !can_capture && matches!(self.rx.preview, Some((_, Purpose::Cover))) { self.rx.preview = None; }
         }
-        #[cfg(not(target_os = "macos"))]
-        self.card_stills(cx);
         if !covered && self.rx.covered && !self.card_shots_pending() { self.reader.card_stills = false; }
         self.rx.covered = covered;
     }
 
     /// The automation's view of the pages as layers (null where layers are not built).
     fn layers_probe(&self) -> Value {
-        #[cfg(any(windows, feature = "servo-reader"))]
-        { self.layers_state() }
-        #[cfg(not(any(windows, feature = "servo-reader")))]
         { Value::Null }
     }
 
@@ -2059,17 +1852,8 @@ impl Shell {
         // a page that went on screen ahead of its header: this frame draws the header, Servo's
         // frames held back since show with it
         if std::mem::take(&mut self.rx.unfreeze) { w.freeze(false); self.rx.frozen = false; }
-        #[cfg(any(windows, feature = "servo-reader"))]
-        if self.page_hold_now() { w.hold(cx); self.rx.place = Some(Place::Parked); return; }
         let slot = self.reader_page_slot(f);
         // layers: a still shows only for a screenshot (the page is not in the frame's pixels)
-        #[cfg(not(target_os = "macos"))]
-        let covered = if w.layered() {
-            self.reader.show_still
-        } else {
-            self.rx.covered || slot.is_some_and(|slot| self.rx.web_cover.covers(slot))
-        };
-        #[cfg(target_os = "macos")]
         let covered = if w.layered() {
             self.reader.show_still
         } else {
@@ -2083,9 +1867,6 @@ impl Shell {
         }
         w.place(cx, slot.unwrap_or_default(), place);
         self.rx.place = Some(place);
-        #[cfg(feature = "servo-reader")]
-        self.update_servo_idle_timer(cx, place == Place::Hidden);
-        #[cfg(target_os = "macos")]
         if self.background && self.demo {
             if !self.search_input.menu_open() {
                 self.rx.first_search_edit_place = None;
@@ -4468,13 +4249,7 @@ impl Shell {
         let st = crate::current_state();
         let folder = self.open.clone().unwrap_or_default();
         let counts = mail::folder_rows().into_iter().find(|f| f.id == folder).map(|f| json!({"total": f.total, "unread": f.unread}));
-        #[cfg(windows)]
-        let web_starting = self.rx.web_start.as_ref().map(|(tag, _)| *tag);
-        #[cfg(not(windows))]
         let web_starting = Option::<u32>::None;
-        #[cfg(windows)]
-        let start_slow = [self.rx.web_start_waits, self.rx.web_start_dropped];
-        #[cfg(not(windows))]
         let start_slow = [0u32, 0];
         let state = json!({
             "id": self.reader.guard.current(),
@@ -4517,7 +4292,6 @@ impl Shell {
             "focus": self.focus.focused().map(|f| format!("{f:?}")),
             "size": cx.size(),
         });
-        #[cfg(target_os = "macos")]
         let state = {
             let mut state = state;
             state["menu_rect"] = json!(self.menu.as_ref().map(|menu| menu.bounds())
@@ -4534,7 +4308,6 @@ impl Shell {
         let mut args = rest.split_whitespace();
         Some(match cmd {
             "reader" => self.reader_probe(cx).to_string(),
-            #[cfg(target_os = "macos")]
             "fixture-search-edit-menu" if self.demo && self.background => {
                 let (x, y) = args.next().and_then(|x| x.parse::<f32>().ok()).zip(args.next().and_then(|y| y.parse::<f32>().ok()))?;
                 let r = self.frame(cx).search?;
@@ -4964,16 +4737,14 @@ mod menu_target_tests {
 fn web_start_failed(why: &str) -> Status { format!("The HTML view could not start: {why}").as_warning() }
 
 /// The status tie of "the HTML view is slow to start" (it goes when the view is ready).
-#[cfg(windows)]
-pub(super) const SLOW_WEB_START: &str = "web-start";
 /// How many `Timer::WebStart` waits (15 s each) one start is given before it is dropped, and how
 /// many dropped starts turn the HTML view off for the session.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const WEB_START_WAITS: u32 = 8;
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const WEB_START_TRIES: u32 = 3;
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum SlowWebStart {
     /// Keep waiting for this start (the message shows as text).
@@ -4986,7 +4757,7 @@ enum SlowWebStart {
 
 /// What a start does when `Timer::WebStart` runs out for the `waits`th time, `dropped` starts
 /// having been given up before it.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn slow_web_start(waits: u32, dropped: u32) -> SlowWebStart {
     if waits < WEB_START_WAITS { SlowWebStart::Wait }
     else if dropped + 1 < WEB_START_TRIES { SlowWebStart::Drop }
@@ -4995,12 +4766,6 @@ fn slow_web_start(waits: u32, dropped: u32) -> SlowWebStart {
 
 /// One `Timer::WebStart` wait; the demo can shorten it (`MDMAIL_DEMO_WEBVIEW_START_WAIT_MS`) to
 /// test a slow start without waiting minutes.
-#[cfg(windows)]
-fn web_start_wait() -> std::time::Duration {
-    crate::automation::enabled().then(|| std::env::var("MDMAIL_DEMO_WEBVIEW_START_WAIT_MS").ok()).flatten()
-        .and_then(|v| v.parse::<u64>().ok()).filter(|&ms| ms > 0)
-        .map_or(Timer::WebStart.delay(), std::time::Duration::from_millis)
-}
 
 #[cfg(test)]
 mod slow_web_start_tests {

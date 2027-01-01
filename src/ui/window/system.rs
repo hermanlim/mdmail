@@ -23,7 +23,6 @@ fn now_ms() -> i64 { chrono::Utc::now().timestamp_millis() }
 pub(super) enum Launch {
     Link(String),
     Notification(notify::Activation),
-    #[cfg(target_os = "macos")]
     NativeNotification(notify::Activation, Option<crate::platform::macos::ReminderTarget>),
     OpenMail(notify::MailRef),
     Tray(u32),
@@ -32,26 +31,11 @@ pub(super) enum Launch {
 impl Shell {
     /// The window can't be activated (`platform::win::no_activate`): a background run only.
     pub(super) fn no_activate(&self, cx: &mut Cx<'_, Msg>) {
-        #[cfg(windows)]
-        if let Some(h) = hwnd_of(cx.window()) { crate::platform::win::no_activate(h); }
-        #[cfg(not(windows))]
         let _ = cx;
     }
 }
 
 impl Shell {
-    #[cfg(windows)]
-    pub(super) fn start_windows_post(&self, cx: &Cx<'_, Msg>) {
-        use crate::platform::win;
-        win::protect_winit_helper();
-        if let Some(wake) = hwnd_of(cx.window()).and_then(win::main_window_waker) {
-            post::attach_window(wake);
-        } else {
-            crate::restore::log("Windows quit: could not subclass the main window");
-            post::attach(cx.proxy());
-        }
-        win::start_quit_listener(|| post::post(Msg::Quit));
-    }
 
     /// From `App::start`: the notification handler and the tray.
     pub(super) fn start_desktop(&mut self) {
@@ -274,7 +258,6 @@ impl Shell {
         self.account_transition_active() || self.ov.adding || self.editor_change_pending()
     }
 
-    #[cfg(target_os = "macos")]
     pub(in crate::ui) fn queue_desktop_notification(
         &mut self, cx: &mut Cx<'_, Msg>, activation: notify::Activation, reminder: Option<crate::platform::macos::ReminderTarget>,
     ) {
@@ -291,7 +274,6 @@ impl Shell {
                     return;
                 }
             }
-            #[cfg(target_os = "macos")]
             if matches!(self.launches.front(), Some(Launch::NativeNotification(..))) && !self.has_folders() {
                 if self.signed_out() { self.status = "Sign in to open the notification.".as_warning(); }
                 return;
@@ -299,15 +281,10 @@ impl Shell {
             match self.launches.pop_front() {
                 Some(Launch::Link(url)) => {
                     self.show_main(cx);
-                    #[cfg(windows)]
-                    if !self.background {
-                        if let Some(h) = hwnd_of(cx.window()) { crate::platform::win::flash_unless_foreground(h); }
-                    }
                     self.choose_protocol(cx, url);
                     return;
                 }
                 Some(Launch::Notification(activation)) => self.toast_activated(cx, activation),
-                #[cfg(target_os = "macos")]
                 Some(Launch::NativeNotification(activation, reminder)) => self.native_notification_action(cx, activation, reminder),
                 Some(Launch::OpenMail(reference)) => self.open_from_toast(cx, reference),
                 Some(Launch::Tray(id)) => self.run_tray_command(cx, id),
@@ -393,7 +370,6 @@ impl Shell {
 
     // ---------------- notifications ----------------
 
-    #[cfg(target_os = "macos")]
     fn native_notification_action(
         &mut self, cx: &mut Cx<'_, Msg>, activation: notify::Activation, reminder: Option<crate::platform::macos::ReminderTarget>,
     ) {
@@ -845,12 +821,10 @@ impl Shell {
             ("tray", "check") => { self.tray_command(cx, desk::CHECK); "ok".into() }
             ("tray", "quit") if self.demo => { self.tray_command(cx, desk::QUIT); "ok".into() }
             ("window", "close") => { self.close_window(cx); "ok".into() }
-            #[cfg(target_os = "macos")]
             ("window", "chrome") if self.demo => json!({
                 "title_inset": crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset),
                 "fullscreen": cx.window().fullscreen().is_some(),
             }).to_string(),
-            #[cfg(target_os = "macos")]
             ("window", "fullscreen" | "exit-fullscreen") if self.demo => {
                 cx.window().set_fullscreen((rest == "fullscreen").then_some(winit::window::Fullscreen::Borderless(None)));
                 "ok".into()

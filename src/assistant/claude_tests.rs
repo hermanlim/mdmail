@@ -87,68 +87,14 @@ fn settings_tests_the_fake_cli_and_reports_its_version() {
     assert!(std::fs::read_to_string(dir.path().join("stdin.txt")).unwrap().contains("Reply with the single word OK."));
 }
 
-#[cfg(windows)]
-#[test]
-fn stop_kills_the_fake_cli_and_its_child() {
-    use std::{fs, sync::mpsc, time::{Duration, Instant}};
-    use windows::Win32::{Foundation::{CloseHandle, WAIT_OBJECT_0}, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}};
-
-    let dir = claude::TestScratch::new();
-    let ps1 = dir.path().join("hold.ps1");
-    fs::write(&ps1, r#"$p = Start-Process -WindowStyle Hidden -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60' -PassThru
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'child.pid'), $p.Id.ToString())
-$p.WaitForExit()
-"#).unwrap();
-    let cli = dir.path().join("claude.cmd");
-    fs::write(&cli, "@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0hold.ps1\"\r\n").unwrap();
-    let s = Settings::from(crate::assistant::config::Slots { claude_path: cli.to_string_lossy().into_owned(), ..Default::default() });
-    let p = Provider { id: "claude:default".into(), kind: Kind::Claude, label: "Claude".into(),
-        title: None, model: "default".into(), base_url: String::new() };
-    let cancel = Cancel::new();
-    let work_cancel = cancel.clone();
-    let (tx, rx) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let result = claude::run(&s, &p, "system", &[Entry::User { text: "test".into() }], None, &work_cancel, &mut Record::default());
-        let _ = tx.send(result);
-    });
-    // Two PowerShell starts beside the whole parallel suite: a busy CI runner needed more than
-    // 10 s. Stays under the child's 60 s sleep.
-    let deadline = Instant::now() + Duration::from_secs(45);
-    let pid = loop {
-        if let Ok(s) = fs::read_to_string(dir.path().join("child.pid")) {
-            if let Ok(pid) = s.trim().parse::<u32>() { break pid; }
-        }
-        if Instant::now() >= deadline {
-            cancel.cancel();
-            let _ = thread.join();
-            panic!("The fake CLI did not start its child.");
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    };
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap();
-    cancel.cancel();
-    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err().is_aborted());
-    let wait = unsafe { WaitForSingleObject(handle, 1000) };
-    let _ = unsafe { CloseHandle(handle) };
-    assert_eq!(wait, WAIT_OBJECT_0);
-    thread.join().unwrap();
-}
 
 fn write_fake_cli(dir: &claude::TestScratch, unix_body: &str, win_body: &str) -> std::path::PathBuf {
-    #[cfg(unix)]
     {
         let _ = win_body;
         let path = dir.path().join("claude");
         std::fs::write(&path, format!("#!/bin/sh\n{unix_body}\n")).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
-    #[cfg(windows)]
-    {
-        let _ = unix_body;
-        let path = dir.path().join("claude.cmd");
-        std::fs::write(&path, format!("@echo off\r\n{}\r\n", win_body.replace('\n', "\r\n"))).unwrap();
         path
     }
 }
@@ -240,7 +186,6 @@ fn hanging_claude_cli_ends_process_on_timeout_and_cancel() {
     let err = claude::fetch_models_within(&settings, &redactor, &Cancel::new(), None, Duration::from_millis(400)).unwrap_err();
     assert!(err.message.contains("in time"), "{}", err.message);
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-    #[cfg(unix)]
     if let Ok(pid) = std::fs::read_to_string(dir.path().join("hang.pid")).ok().and_then(|s| s.trim().parse::<i32>().ok()).ok_or(()) {
         unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
         assert_ne!(unsafe { kill(pid, 0) }, 0, "timed-out CLI process {pid} must be dead");
@@ -261,7 +206,6 @@ fn hanging_claude_cli_ends_process_on_timeout_and_cancel() {
     waiter.join().unwrap();
     assert!(err.is_aborted());
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-    #[cfg(unix)]
     {
         let pid: i32 = std::fs::read_to_string(&pid_file).expect("hang.pid").trim().parse().unwrap();
         unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }

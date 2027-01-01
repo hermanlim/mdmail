@@ -523,7 +523,7 @@ pub const MESSAGE_ENGINE_KEY: &str = "desktop.messageEngine";
 pub(crate) fn offers_message_engine() -> bool {
     #[cfg(test)]
     if OFFER_ENGINE_IN_TEST.with(std::cell::Cell::get) { return true; }
-    cfg!(feature = "servo-reader")
+    false
 }
 
 #[cfg(test)]
@@ -1666,28 +1666,16 @@ impl Settings {
                 if !indexing && crate::mailto::is_default() {
                     out.push(text("value", "", "mailto: links", "", "Open in mdmail"));
                 } else {
-                    let help = if cfg!(windows) { "Choose mdmail in Windows Default apps." } else { "Sets the system\u{2019}s default mail handler." };
+                    let help = "Sets the system\u{2019}s default mail handler.";
                     out.push(text("button", "mailapp.register", "Use mdmail for mailto: links", help, "Set as default"));
                 }
                 if indexing || crate::mailto::is_registered() {
                     out.push(text("button", "mailapp.unregister", "Stop handling mailto: links", "Remove mdmail\u{2019}s registration for this account.", "Remove"));
                 }
                 use crate::protocol_links::CalendarStatus;
-                #[cfg(target_os = "macos")]
                 match if indexing { CalendarStatus::Unknown } else { crate::protocol_links::calendar_status() } {
                     CalendarStatus::Registered => out.push(text("value", "", "Calendar links and iCalendar files", "", "Open in mdmail")),
                     _ => out.push(text("button", "mailapp.calendar", "Use mdmail for calendar links and iCalendar files", "Set the system default for webcal links and .ics files.", "Set as default")),
-                }
-                #[cfg(not(target_os = "macos"))]
-                match crate::protocol_links::calendar_status() {
-                    CalendarStatus::Unknown | CalendarStatus::Unregistered => out.push(text("button", "mailapp.calendar", "Open calendar links in mdmail", "Register a handler for webcal links and .ics files.", "Register")),
-                    CalendarStatus::Registered => {
-                        out.push(text("value", "", "Open calendar links in mdmail", if cfg!(windows) { "Choose mdmail Calendar in your system defaults." } else { "" }, "Registered"));
-                        if cfg!(windows) {
-                            out.push(text("button", "mailapp.calendar.defaults", "Calendar default apps", "", "Open Windows settings"));
-                        }
-                        out.push(text("button", "mailapp.calendar.remove", "Remove calendar link registration", "", "Remove"));
-                    }
                 }
             }
             _ => {
@@ -1716,13 +1704,7 @@ impl Settings {
                 if tab == "reading" && offers_message_engine() {
                     out.push(row("section", "", "Message engine", "What draws messages. Servo is built into mdmail and still new, so some messages may look different. Restart mdmail after changing the engine."));
                     let servo = self.prefs.get(MESSAGE_ENGINE_KEY).and_then(Value::as_i64) == Some(1);
-                    let desc = if cfg!(windows) {
-                        "System uses Microsoft Edge WebView2. While a screen reader runs, messages use the system engine."
-                    } else if cfg!(target_os = "macos") {
-                        "System uses Apple WebKit (WKWebView)."
-                    } else {
-                        "System uses WebKitGTK."
-                    };
+                    let desc = "System uses Apple WebKit (WKWebView).";
                     out.push(select(MESSAGE_ENGINE_KEY, "Message engine", desc, &["System (default)", "Servo (experimental)"], i32::from(servo)));
                 }
                 if tab == "message_list" {
@@ -2905,24 +2887,6 @@ mod bad_file_tests {
     }
 
     /// The real case: another program holds the file open (no sharing) while the session starts.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_locked_at_the_start_keeps_its_content() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let scope = CacheScope::new();
-        let original = r#"{"theme":"dark","density":"compact"}"#;
-        std::fs::write(scope.file(), original).unwrap();
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(scope.file()).unwrap();
-        assert!(Settings::load().prefs.is_empty());
-        assert!(unsaved_session());
-        Settings::load().remember("theme", json!("light"));
-        drop(held); // the other program lets go: the file is readable again
-        Settings::load().remember("density", json!("regular"));
-        Settings::flush();
-        assert_eq!(std::fs::read_to_string(scope.file()).unwrap(), original, "the real settings are still there");
-        assert_eq!(str_pref("theme", ""), "light", "the session keeps its changes in memory");
-        assert!(bad_copies(scope.file()).is_empty());
-    }
 
     #[test]
     fn writes_leave_no_temporary_file() {

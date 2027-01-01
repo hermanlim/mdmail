@@ -1366,40 +1366,9 @@ pub fn safe_public_host(u: &str, allow_http: bool) -> bool {
 }
 
 /// TXT records of a name, through the system resolver.
-#[cfg(windows)]
-pub(crate) fn txt_records(name: &str) -> Result<Vec<String>, ()> {
-    use windows::Win32::NetworkManagement::Dns::*;
-    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut head: *mut DNS_RECORDA = std::ptr::null_mut();
-    let mut out = vec![];
-    unsafe {
-        let opts = DNS_QUERY_TREAT_AS_FQDN | DNS_QUERY_NO_MULTICAST;
-        let status = DnsQuery_W(windows::core::PCWSTR(wide.as_ptr()), DNS_TYPE_TEXT, opts, None, &mut head, None);
-        if status.0 != 0 {
-            return match status.0 { 9003 | 9501 => Ok(out), _ => Err(()) };
-        }
-        let mut rec = head as *mut DNS_RECORDW;
-        while !rec.is_null() {
-            let r = &*rec;
-            if r.wType == DNS_TYPE_TEXT.0 {
-                let txt = &r.Data.TXT;
-                let arr = std::ptr::addr_of!(txt.pStringArray).cast::<windows::core::PWSTR>();
-                // a record split in several strings is one value (RFC 7208 §3.3 style)
-                let joined: String = (0..txt.dwStringCount as usize).filter_map(|i| (*arr.add(i)).to_string().ok()).collect();
-                out.push(joined);
-            }
-            rec = r.pNext;
-        }
-        DnsFree(Some(head as *const _), DnsFreeRecordList);
-    }
-    Ok(out)
-}
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn txt_records(name: &str) -> Result<Vec<String>, ()> { crate::platform::dns::txt(name) }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub(crate) fn txt_records(_name: &str) -> Result<Vec<String>, ()> { Ok(vec![]) }
 
 /// The host of the account's JMAP URL.
 pub fn host_of(base: &str) -> String { reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default() }

@@ -114,9 +114,6 @@ pub(crate) fn about_rows(enabled: bool, p: &settings::Settings) -> Vec<crate::ui
         return out;
     }
     out.push(row("section", "", "Updates", ""));
-    #[cfg(windows)]
-    windows_update_rows(&mut out);
-    #[cfg(unix)]
     {
         let (button, label, status) = updater::about();
         let mut r = row("button", button, "Updates", &status);
@@ -128,31 +125,6 @@ pub(crate) fn about_rows(enabled: bool, p: &settings::Settings) -> Vec<crate::ui
     out
 }
 
-#[cfg(windows)]
-fn windows_update_rows(out: &mut Vec<crate::ui_types::SettingRow>) {
-    let st = updater::state();
-    let kind = updater::current_kind();
-    let (label, button) = match st.status {
-        updater::Status::Ready => ("Restart to update", "desktop.update.restart"),
-        updater::Status::Available if !matches!(kind, updater::Kind::Dev) => ("Download", "desktop.update.download"),
-        _ => ("Check now", "desktop.update.check"),
-    };
-    let ready = st.status == updater::Status::Ready;
-    let approved = ready && updater::Pending::load().is_some_and(|p| p.approved);
-    let status = if approved {
-        format!("Version {} will install the next time you start mdmail.", st.target)
-    } else {
-        updater::status_text(&st, kind)
-    };
-    let mut r = row("button", button, "Updates", &status);
-    r.text = s(label);
-    out.push(r);
-    if ready && !approved {
-        let mut later = row("button", "desktop.update.later", "Install on next start", "");
-        later.text = s("Install next time");
-        out.push(later);
-    }
-}
 
 /// After a desktop setting changed. `by_user`: the user flipped its toggle on the Settings page
 /// (only then may Start at login undo a Startup apps "off"); false for an import or a reset.
