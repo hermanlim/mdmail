@@ -43,8 +43,6 @@ pub enum Extra<'a> {
     None,
     /// A standard small button (28 high) with its icon.
     Button { icon: &'a str, label: &'a str, key: u64, ix: super::kit::Ix },
-    /// "j k to move, Enter to open".
-    Keys,
     /// Keys and what they do ("c to write, / to search"): each key's cap, then its words.
     KeysOf(&'a [(&'a str, &'a str)]),
 }
@@ -55,7 +53,7 @@ pub enum Extra<'a> {
 pub fn empty(p: &mut Painter, pal: &Palette, m: &Metrics, area: Rect, glyph: &str, tint: Option<Rgb>, heading: &str, text: &str, extra: Extra) -> Option<Rect> {
     let lines = wrap(p, m.text, 320.0, text);
     let text_h = lines.len() as f32 * 18.0;
-    let extra_h = match extra { Extra::None => 0.0, Extra::Button { .. } => 10.0 + 28.0, Extra::Keys | Extra::KeysOf(_) => 10.0 + 20.0 };
+    let extra_h = match extra { Extra::None => 0.0, Extra::Button { .. } => 10.0 + 28.0, Extra::KeysOf(_) => 10.0 + 20.0 };
     let total = 64.0 + 16.0 + 25.0 + if lines.is_empty() { 0.0 } else { 10.0 + text_h } + extra_h;
     let mut y = (area.cy() - total / 2.0).round();
     let tile = Rect::new((area.cx() - 32.0).round(), y, 64.0, 64.0);
@@ -79,11 +77,6 @@ pub fn empty(p: &mut Painter, pal: &Palette, m: &Metrics, area: Rect, glyph: &st
             let r = Rect::new((area.cx() - w / 2.0).round(), y, w, 28.0);
             super::kit::button(p, pal, key, r, Some(icon), label, super::kit::Role::Secondary, ix);
             Some(r)
-        }
-        Extra::Keys => {
-            y += 10.0;
-            keys(p, pal, m, area.cx(), y, &[("j", true), ("k", true), ("to move,", false), ("Enter", true), ("to open", false)]);
-            None
         }
         Extra::KeysOf(list) => {
             y += 10.0;

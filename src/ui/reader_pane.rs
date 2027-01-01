@@ -2280,11 +2280,9 @@ fn draw_pane(p: &mut Painter, cols: &Colours, m: &Metrics, area: Rect, rd: &mut 
         Shown::Empty => {
             rd.geo = Geo::default();
             match look.idle {
-                Idle::Choose => { super::states::empty(p, &pal, m, area, icons::MAIL, None, "No message selected", "Choose a message in the list to read it here.", super::states::Extra::Keys); }
-                Idle::Empty { single_keys } => {
-                    let keys = if single_keys { super::states::Extra::KeysOf(&[("c", "to write,"), ("/", "to search,"), ("?", "for shortcuts")]) }
-                        else { super::states::Extra::KeysOf(&[("Ctrl+N", "to write,"), ("Ctrl+F", "to search,"), ("Ctrl+K", "for commands")]) };
-                    super::states::empty(p, &pal, m, area, icons::MAIL, None, "Nothing to read", "There are no messages here. Write one, or search all your mail.", keys);
+                Idle::Choose => { super::states::empty(p, &pal, m, area, icons::MAIL, None, "No message selected", "", super::states::Extra::None); }
+                Idle::Empty { .. } => {
+                    super::states::empty(p, &pal, m, area, icons::MAIL, None, "No message to display", "", super::states::Extra::None);
                 }
                 Idle::Blank => {}
             }

@@ -211,14 +211,12 @@ fn mail(ctx: Ctx, t: &str, l: &str, shift: bool, ctrl: bool, alt: bool) -> Actio
         if let Some(target) = target.filter(|_| !shift) { return GoTo(target); }
     }
     match t {
-        _ if shift && (t == DOWN || t == "J") => Extend(1),
-        _ if shift && (t == UP || t == "K") => Extend(-1),
+        _ if shift && t == DOWN => Extend(1),
+        _ if shift && t == UP => Extend(-1),
         _ if is_enter(t) || t == "o" => Open,
         "g" => ArmGo,
         "x" => if ctx.has_mail { ToggleSelect } else { Pass },
         "c" => Compose,
-        "j" => Move(1),
-        "k" => Move(-1),
         "/" => FocusSearch,
         // Delete is the named key: it acts with single keys off too
         _ if t == DEL => Mail("delete"),
@@ -284,8 +282,8 @@ pub struct Section(pub &'static str, pub &'static [Entry]);
 /// task list, proofreading) are left out.
 pub const MAIL_HELP: &[Section] = &[
     Section("Navigation", &[
-        Entry("j / \u{2193}", "Next email"),
-        Entry("k / \u{2191}", "Previous email"),
+        Entry("\u{2193}", "Next email"),
+        Entry("\u{2191}", "Previous email"),
         Entry("Enter / o", "Open email"),
         Entry("Esc", "Close / Deselect"),
         Entry("n", "Next unread email"),
@@ -577,7 +575,8 @@ mod tests {
     #[test]
     fn mail_keys() {
         assert_eq!(resolve(Place::Mail, ctx(), DOWN, true, false, false), Action::Extend(1));
-        assert_eq!(resolve(Place::Mail, ctx(), "K", true, false, false), Action::Extend(-1));
+        assert_eq!(resolve(Place::Mail, ctx(), UP, true, false, false), Action::Extend(-1));
+        assert_eq!(resolve(Place::Mail, ctx(), "K", true, false, false), Action::Pass);
         assert_eq!(resolve(Place::Mail, ctx(), DOWN, false, false, false), Action::Pass);
         assert_eq!(resolve(Place::Mail, ctx(), "o", false, false, false), Action::Open);
         assert_eq!(resolve(Place::Mail, ctx(), "x", false, false, false), Action::ToggleSelect);
@@ -780,7 +779,7 @@ mod tests {
         use Action::*;
         let on = Ctx { single_keys: true, has_mail: true, tasks_enabled: true, ..Default::default() };
         let table: &[(Place, &str, Action)] = &[
-            (Place::Mail, "j", Move(1)), (Place::Mail, "k", Move(-1)), (Place::Mail, "o", Open), (Place::Mail, "x", ToggleSelect),
+            (Place::Mail, "o", Open), (Place::Mail, "x", ToggleSelect),
             (Place::Mail, "c", Compose), (Place::Mail, "g", ArmGo), (Place::Mail, "/", FocusSearch), (Place::Mail, "z", Undo),
             (Place::Mail, "?", Help), (Place::Mail, "r", Mail("reply")), (Place::Mail, "R", Mail("reply-all")), (Place::Mail, "a", Mail("reply-all")),
             (Place::Mail, "f", Mail("forward")), (Place::Mail, "s", Mail("star")), (Place::Mail, "e", Mail("archive")),
@@ -915,7 +914,9 @@ mod tests {
         // in Contacts Ctrl+N is the page's new contact
         assert_eq!(resolve(Place::Contacts, ctx(), "n", false, true, false), Action::Pass);
         assert_eq!(resolve(Place::Mail, ctx(), "R", true, true, false), Action::Mail("reply-all"));
-        assert_eq!(resolve(Place::Mail, ctx(), "j", false, false, false), Action::Move(1));
+        // j and k are not bound in Mail (arrows move the list)
+        assert_eq!(resolve(Place::Mail, ctx(), "j", false, false, false), Action::Pass);
+        assert_eq!(resolve(Place::Mail, ctx(), "k", false, false, false), Action::Pass);
     }
 
     #[test]

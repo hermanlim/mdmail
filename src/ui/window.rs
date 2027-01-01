@@ -2195,7 +2195,19 @@ impl Shell {
         self.warm_list_avatars();
         self.want_search_snippets();
         self.sched_list_read();
-        if let Some(id) = self.desk.open_when_listed.take() { self.show_message(cx, &id); }
+        let mut opened_by_auto = false;
+        if let Some(id) = self.desk.open_when_listed.take() {
+            self.show_message(cx, &id);
+        } else if self.view == RailItem::Mail && self.reader.guard.current().is_none() {
+            // a folder opens on its first message rather than an empty "no message selected" reader;
+            // auto selection does not mark it read (the user has not opened it)
+            if let Some(id) = self.mlist.rows.first().map(|m| m.id.clone()).filter(|id| !id.is_empty()) {
+                self.mlist.sel.select_only(0);
+                self.open_message_with_policy(cx, &id, false, false);
+                opened_by_auto = true;
+            }
+        }
+        let _ = opened_by_auto;
         self.try_finish_composer_answered_restore(cx);
         if self.fm.mark_read_after_search.take() == Some(mail::list_generation()) && !self.search_pending() {
             self.mark_all_read(cx);
