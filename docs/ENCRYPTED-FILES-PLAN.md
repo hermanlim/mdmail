@@ -107,32 +107,38 @@ All randomness from the OS CSPRNG. All keys zeroized when dropped.
 One FileNode per encrypted file; its blob is the complete self-contained container:
 
 ```
-magic       "MDME1\0"                 8 bytes
+magic       "MDME1\0\0\0"             8 bytes
 version     1                         1 byte
 alg         cipher id (AES-256-GCM)   1 byte
 flags       bitmask                   2 bytes
+pre_len     u32 LE
+pre         plaintext JSON (wraps)    pre_len bytes
 header_len  u32 LE
 header      encrypted header (AEAD)   header_len bytes
 payload     chunk sequence
 ```
 
-Header (plaintext JSON inside the first AEAD layer, or fixed binary layout; JSON is easier
-to evolve and is small):
+The clear preamble carries only what is needed to find a key and parse the container; the
+file's own metadata is encrypted in the header:
 
 ```json
 {
   "v": 1,
-  "name": "report.pdf",
-  "mime": "application/pdf",
-  "size": 1234567,
-  "created": "2027-01-01T00:00:00Z",
+  "alg": "AES-256-GCM",
   "chunkSize": 1048576,
+  "headerNonce": "<base64 12 bytes>",
+  "chunkNonce": "<base64 12 bytes>",
+  "folderKeyId": null,
   "wraps": [
-    {"type": "smime", "id": "helios@hlim.email", "alg": "RSA-OAEP-256", "key": "<base64>"}
-  ],
-  "folderKeyId": null
+    {"type": "smime", "id": "helios@hlim.email", "alg": "RSA-OAEP-256", "key": "<base64 wrapped CK>"}
+  ]
 }
 ```
+
+The encrypted header (AEAD under CK, AAD = the preamble) holds `{"name", "mime", "size",
+"created"}`. Wraps must be readable before the header can be decrypted (the recipient finds
+their wrap, unwraps CK, then opens the header), so the wrap list stays in the clear
+preamble; recipient ids therefore count as visible metadata in v1.
 
 - Header is encrypted with CK (or FK for folder-key files) using a nonce derived from a
   random 96-bit header nonce stored beside it; AAD is the plaintext preamble
