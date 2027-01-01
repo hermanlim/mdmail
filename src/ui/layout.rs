@@ -590,26 +590,46 @@ pub fn rail_items(rail: Rect, m: &Metrics, admin: bool, assistant: bool) -> Vec<
     }).collect()
 }
 
-/// The rail's buttons laid out horizontally in the title row, starting just right of the
-/// search field (`search`; the app mark when there is none) and running toward the window
-/// buttons. The buttons shrink from 32 px to fit the free space, but no smaller than 18 px.
-pub fn title_rail_items(title: Rect, search: Option<Rect>, m: &Metrics, admin: bool, assistant: bool) -> Vec<(RailItem, Rect)> {
-    let all = RailItem::all(admin, assistant);
-    let n = all.len() as f32;
-    let start = search.map_or(m.mark_w + 10.0, |r| r.right() + 10.0);
-    let right = if chrome::NATIVE_FRAME { title.right() - 10.0 } else { caption(title.w, 0).x - 8.0 };
+/// The rail's buttons in the title row: the four views at the left (where the app mark was,
+/// after the window's traffic lights at `inset`), and Assistant / Notifications / Settings
+/// right-aligned at the far right. The accounts button is not in the title row. Buttons shrink
+/// from 32 px to fit, never below 18 px.
+pub fn title_rail_items(title: Rect, m: &Metrics, admin: bool, assistant: bool, inset: f32) -> Vec<(RailItem, Rect)> {
+    let left: Vec<RailItem> = RailItem::TOP.to_vec();
+    let mut right: Vec<RailItem> = Vec::new();
+    if admin { right.push(RailItem::Admin); }
+    if assistant { right.push(RailItem::Assistant); }
+    right.push(RailItem::Notifications);
+    right.push(RailItem::Settings);
+    let n = (left.len() + right.len()) as f32;
     let gap = 2.0;
     let max = (m.title_h - 8.0).min(m.rail_btn);
-    let fit = ((right - start - gap * (n - 1.0)) / n).floor();
+    let start = inset + 6.0;
+    let end = title.right() - 10.0;
+    let fit = ((end - start - gap * (n - 1.0)) / n).floor();
     if fit < 18.0 { return Vec::new(); }
     let btn = fit.min(max);
     let y = ((m.title_h - btn) / 2.0).round();
+    let mut out = Vec::with_capacity(left.len() + right.len());
     let mut x = start;
-    all.into_iter().map(|it| {
-        let r = Rect::new(x.round(), y, btn, btn);
+    for it in left {
+        out.push((it, Rect::new(x.round(), y, btn, btn)));
         x += btn + gap;
-        (it, r)
-    }).collect()
+    }
+    let rw = right.len() as f32 * btn + (right.len() as f32 - 1.0).max(0.0) * gap;
+    let mut rx = end - rw;
+    for it in right {
+        out.push((it, Rect::new(rx.round(), y, btn, btn)));
+        rx += btn + gap;
+    }
+    out
+}
+
+/// Where the top rail's left group ends (plus a gap): the search field starts at or after it
+/// now the title row has no app mark.
+pub fn title_rail_left_limit(m: &Metrics, inset: f32) -> f32 {
+    let btn = (m.title_h - 8.0).min(m.rail_btn);
+    inset + 6.0 + RailItem::TOP.len() as f32 * btn + RailItem::TOP.len() as f32 * 2.0 + 6.0
 }
 
 /// The open sidebar's parts, top to bottom.
@@ -844,22 +864,27 @@ mod tests {
     }
 
     #[test]
-    fn title_rail_items_run_right_of_search_and_fit() {
+    fn title_rail_items_put_views_left_and_foot_right() {
         let w = 1280.0;
         let title = Rect::new(0.0, 0.0, w, M.title_h);
-        let search = Rect::new(294.0, 5.0, 520.0, 30.0);
-        let items = title_rail_items(title, Some(search), &M, true, true);
-        assert_eq!(items.len(), 9);
-        assert_eq!(items[0].1.x, search.right() + 10.0);
-        assert!(items.windows(2).all(|p| p[0].1.right() <= p[1].1.x));
-        assert!(items.iter().all(|(_, r)| r.x >= search.right() + 10.0 && r.right() <= w));
-        // no search (Contacts, Settings): starts after the app mark
-        let none = title_rail_items(title, None, &M, false, false);
-        assert_eq!(none.first().unwrap().1.x, M.mark_w + 10.0);
-        assert_eq!(none.len(), 7);
-        // too narrow for the icons beside the mark: none are drawn rather than overlapping
-        let narrow = Rect::new(0.0, 0.0, 340.0, M.title_h);
-        assert!(title_rail_items(narrow, None, &M, true, true).is_empty());
+        let items = title_rail_items(title, &M, true, true, 70.0);
+        assert_eq!(items.len(), 8);
+        let pos = |it: RailItem| items.iter().find(|(x, _)| *x == it).unwrap().1;
+        assert_eq!(pos(RailItem::Mail).x, 76.0);
+        assert!(pos(RailItem::Mail).right() <= pos(RailItem::Calendar).x);
+        assert!(pos(RailItem::Calendar).right() <= pos(RailItem::Contacts).x);
+        assert!(pos(RailItem::Contacts).right() <= pos(RailItem::Files).x);
+        assert!(items.iter().all(|(it, _)| *it != RailItem::Account));
+        assert!(pos(RailItem::Assistant).x < pos(RailItem::Notifications).x);
+        assert!(pos(RailItem::Notifications).x < pos(RailItem::Settings).x);
+        assert!(pos(RailItem::Settings).right() <= w - 10.0);
+        assert!(pos(RailItem::Files).right() < pos(RailItem::Assistant).x);
+        let no_ai = title_rail_items(title, &M, false, false, 70.0);
+        assert_eq!(no_ai.len(), 6);
+        let limit = title_rail_left_limit(&M, 70.0);
+        assert!(limit > pos(RailItem::Files).right());
+        let narrow = Rect::new(0.0, 0.0, 120.0, M.title_h);
+        assert!(title_rail_items(narrow, &M, true, true, 70.0).is_empty());
     }
 
     #[test]

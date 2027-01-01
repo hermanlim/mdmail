@@ -829,7 +829,14 @@ impl Shell {
 
     fn base_frame(&self, cx: &Cx<'_, Msg>) -> Frame {
         let (w, h) = layout::client_size(cx);
-        let metrics = self.layout_metrics(Metrics { mark_w: self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset), ..self.m });
+        let inset = crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset);
+        let mark_w = if self.saved.rail == RailMode::Top {
+            // no app mark in the title row: the search field starts after the four view icons
+            layout::title_rail_left_limit(&self.m, inset)
+        } else {
+            self.m.mark_w + inset
+        };
+        let metrics = self.layout_metrics(Metrics { mark_w, ..self.m });
         self.layout_frame(w, h, &metrics)
     }
 
@@ -5584,9 +5591,6 @@ impl Shell {
         let m = self.m;
         p.fill(f.title, pal.title);
         self.search.set_placeholder(self.search_hint());
-        let inset = crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset);
-        p.icon(icons::MAIL, m.mark_icon, inset + 22.0, f.title.cy(), pal.accent);
-        p.text(Face::Semibold, m.mark_text, inset + 38.0, f.title.cy(), "mdmail", pal.text, m.mark_w - 44.0);
         if let Some(r) = f.search {
             let look = field::Look {
                 // a background (automation) window never has the keyboard but is drawn as if it had
@@ -5690,10 +5694,8 @@ impl Shell {
         match self.saved.rail {
             RailMode::Left => layout::rail_items(f.rail, &self.m, self.admin_on(), self.assistant_rail_on()),
             RailMode::Top => {
-                #[allow(unused_mut)]
-                let mut m = self.m;
-                { m.mark_w = self.m.mark_w + crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset); }
-                layout::title_rail_items(f.title, f.search, &m, self.admin_on(), self.assistant_rail_on())
+                let inset = crate::platform::macos::title_inset(cx.window(), &self.windowed_title_inset);
+                layout::title_rail_items(f.title, &self.m, self.admin_on(), self.assistant_rail_on(), inset)
             }
             RailMode::Hidden => Vec::new(),
         }
