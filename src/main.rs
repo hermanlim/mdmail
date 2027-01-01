@@ -14,6 +14,7 @@ mod auth;
 mod attachments;
 mod avatars;
 mod encrypted_files;
+mod encrypted_files_keys;
 mod bimi;
 mod quota;
 mod crashguard;
