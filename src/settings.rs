@@ -836,7 +836,7 @@ pub const PAGES: [PageDef; 22] = [
     // permanent delete are on Message list
     PageDef { id: page::READING, label: "Reading", group: "mail", parts: &[all("reading")], aliases: &[], earlier_names: &[] },
     PageDef { id: page::COMPOSING, label: "Composing", group: "mail", parts: &[all("composing")], aliases: &[], earlier_names: &[] },
-    PageDef { id: page::FOLDERS, label: "Folders & tags", group: "mail", parts: &[all("organize")], aliases: &[page::ORGANIZE], earlier_names: &[] },
+    PageDef { id: page::FOLDERS, label: "Folders", group: "mail", parts: &[all("organize")], aliases: &[page::ORGANIZE], earlier_names: &["Folders & tags"] },
     // `rules` was Rules & auto-reply's id: a bare old link opens Filters, a keyed one routes by key
     PageDef { id: page::FILTERS, label: "Filters", group: "mail", parts: &[all("filters")], aliases: &["rules"], earlier_names: &["Rules & auto-reply", "Filters & out of office", "Rules"] },
     PageDef { id: page::VACATION, label: "Out of office", group: "mail", parts: &[all("vacation")], aliases: &[], earlier_names: &["Rules & auto-reply", "Filters & out of office", "auto-reply"] },

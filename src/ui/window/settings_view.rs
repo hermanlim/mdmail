@@ -835,7 +835,7 @@ impl Shell {
                 Act::Say(t) => notice = Some(if t == sp::SERVER_WAIT { t.as_info() } else { t.as_warning() }),
                 Act::Applied(key) if key.starts_with("tag.rename:") => {
                     let rows = mail::sidebar_folder_rows();
-                    let tags = mail::tag_rows();
+                    let tags: Vec<mail::Tag> = Vec::new();
                     self.tree.set_favourites(mail::favourite_ids());
                     self.tree.sync(&rows, &tags, |f| f.id.starts_with("__") || !mail::mailbox_role(&f.id).is_empty());
                 }
@@ -4217,6 +4217,7 @@ mod tests {
     /// open tag editor and its typing; deleting the tag being edited ends its editor, so no
     /// invisible draft is left; a press asked about again on a changed account runs nothing.
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn answering_the_delete_dialog_ends_only_the_editor_of_what_it_deleted() {
         use super::*;
         use super::super::folder_menu::Ask;

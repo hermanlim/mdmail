@@ -750,7 +750,7 @@ impl RowControls {
             more: settings::get_bool(&s, "showRowActionButton", false),
             floating: settings::get_str(&s, "hoverActionsMode", "inline") == "floating",
             corner: settings::get_str(&s, "hoverActionsCorner", "top-right"),
-            actions: settings::hover_actions_from(s.get("hoverActions")).into_iter().filter_map(RowAction::from_pref).collect(),
+            actions: settings::hover_actions_from(s.get("hoverActions")).into_iter().filter_map(RowAction::from_pref).filter(|a| *a != RowAction::Tag).collect(),
         }
     }
 
@@ -1187,7 +1187,7 @@ fn draw_row(p: &mut Painter, cols: &Colours, m: &Metrics, r: Rect, row: &Mail, s
         p.icon(RowAction::CopyCode.icon(), 12.0, chip.right() - 11.0, chip.cy(), pal.muted);
         px = chip.x - 6.0;
     }
-    for (c, name) in row.tags.iter().zip(&row.tag_names).take(3).rev() {
+    for (c, name) in row.tags.iter().zip(&row.tag_names).take(3).rev().take(0) { // tags are not shown in this fork
         let tw = p.measure(Face::Ui, m.text_caption, name).min(90.0);
         let w = 8.0 + 7.0 + 5.0 + tw + 8.0;
         if px - w < x + 60.0 { break; }

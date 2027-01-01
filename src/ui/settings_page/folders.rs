@@ -740,6 +740,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn fixloop_set03_folder_and_tag_drafts_stay_with_the_account() {
         let _scope = settings::CacheScope::new();
         for (editor, field, save) in [
@@ -889,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn advanced_and_search_keep_existing_rows_and_reveal_new_actions() {
         let _scope = settings::CacheScope::new();
         settings::Settings::put(settings::SHOW_ADVANCED_KEY, Some(json!(false)));

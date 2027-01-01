@@ -45,8 +45,8 @@ pub enum Cmd {
 
 impl Cmd {
     /// Every command, for the test that holds each to a row of the sheet.
-    pub const ALL: [Cmd; 39] = [
-        Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::Archive, Cmd::Delete, Cmd::Spam, Cmd::Move, Cmd::Tag, Cmd::Unread, Cmd::Read, Cmd::Star,
+    pub const ALL: [Cmd; 38] = [
+        Cmd::Reply, Cmd::ReplyAll, Cmd::Forward, Cmd::Archive, Cmd::Delete, Cmd::Spam, Cmd::Move, Cmd::Unread, Cmd::Read, Cmd::Star,
         Cmd::Compose, Cmd::Refresh, Cmd::Search, Cmd::Palette, Cmd::Help, Cmd::Send, Cmd::CloseComposer, Cmd::Find,
         Cmd::GoApp(0), Cmd::GoApp(1), Cmd::GoApp(2), Cmd::GoApp(3),
         Cmd::CalNew, Cmd::CalToday, Cmd::CalNext, Cmd::CalPrev, Cmd::CalRefresh,

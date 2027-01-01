@@ -235,7 +235,7 @@ pub fn head_of(m: &Value, me: &[String]) -> Head {
         // the spam chip and analysis come from the server's own headers, filled when the load lands
         spam: None,
         details: details_of(m),
-        tags: tag_chips(m),
+        tags: Vec::new(), // tags are not shown in this fork
     }
 }
 
@@ -1722,11 +1722,11 @@ fn wide_slot(conv: bool, pad: f32, w: f32, y: f32, h: f32) -> Rect {
     if conv { Rect::new(pad + 15.0, y, (w - 2.0 * (pad + 15.0)).max(80.0), h) } else { Rect::new(pad / 2.0, y, w - pad, h) }
 }
 
-const LEFT_TOOLS: [Tool; 10] = [Tool::Reply, Tool::ReplyAll, Tool::Forward, Tool::Archive, Tool::Delete, Tool::Spam, Tool::Move, Tool::Tag, Tool::Unread, Tool::Star];
-const PRIORITY: [Tool; 12] = [Tool::Reply, Tool::ReplyAll, Tool::Forward, Tool::Archive, Tool::Delete, Tool::Move, Tool::Newer, Tool::Older, Tool::Tag, Tool::Unread, Tool::Star, Tool::Spam];
+const LEFT_TOOLS: [Tool; 9] = [Tool::Reply, Tool::ReplyAll, Tool::Forward, Tool::Archive, Tool::Delete, Tool::Spam, Tool::Move, Tool::Unread, Tool::Star];
+const PRIORITY: [Tool; 11] = [Tool::Reply, Tool::ReplyAll, Tool::Forward, Tool::Archive, Tool::Delete, Tool::Move, Tool::Newer, Tool::Older, Tool::Unread, Tool::Star, Tool::Spam];
 
 // The mockups' two labels (Reply and Move), then the most used.
-const LABEL_ORDER: [Tool; 10] = [Tool::Reply, Tool::Move, Tool::Archive, Tool::Delete, Tool::Forward, Tool::ReplyAll, Tool::Tag, Tool::Spam, Tool::Unread, Tool::Star];
+const LABEL_ORDER: [Tool; 9] = [Tool::Reply, Tool::Move, Tool::Archive, Tool::Delete, Tool::Forward, Tool::ReplyAll, Tool::Spam, Tool::Unread, Tool::Star];
 const TOOL_BTN: f32 = 32.0;
 const TOOL_GAP: f32 = 2.0;
 const TOOL_PAD: f32 = 8.0;

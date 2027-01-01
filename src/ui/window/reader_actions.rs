@@ -1168,11 +1168,6 @@ impl Shell {
         ];
         if subject.domain.is_some() { nodes.push(move_rule("domain", "Always move from sender’s domain…")); }
         if subject.list_id.is_some() { nodes.push(move_rule("list", "Always move this mailing list…")); }
-        let login = mail::owner(id).unwrap_or_else(mail::view_login);
-        nodes.extend(crate::tags::defs_for(&login).into_iter().map(|t| {
-            let label = menu::escape_access(&format!("Always tag with {}", t.label));
-            MarkedNode::new(Item::new(apply(Preset::Tag { id: t.id, name: t.label }), label).icon(icons::TAG))
-        }));
         self.set_menu_targets(vec![id.into()], false);
         self.menu = Some(super::winmenu::WinMenu::tree(nodes, self.pointer, 265.0, cx.high_contrast()));
         cx.request_redraw_all();

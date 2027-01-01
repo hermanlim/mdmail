@@ -468,7 +468,7 @@ fn nothing_outside_an_open_popup_changes() {
             ("test.choice".into(), None)
         }),
         ("folders", settings::page::FOLDERS, |page| {
-            let key = page.rows.iter().find(|r| r.kind == "tag-card").unwrap().key.clone();
+            let key = page.rows.iter().find(|r| r.kind == "folder-card").unwrap().key.clone();
             (key, Some(Slot::More))
         }),
         ("account", settings::page::ACCOUNT, |_| ("accounts.remove.1".into(), Some(Slot::More))),

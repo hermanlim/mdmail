@@ -230,8 +230,8 @@ pub fn mail_key_action(t: &str) -> Option<&'static str> {
     Some(match t {
         "r" => "reply", "R" | "a" => "reply-all", "f" => "forward", "s" => "star", "e" => "archive",
         "#" | "\u{7f}" => "delete", "u" => "unread!", "I" => "read!", "!" => "spam",
-        // the mockups' shortcut sheet: l tags, v moves (menus, not mail actions)
-        "l" => "tag-menu", "v" => "move-menu",
+        // the mockups' shortcut sheet: v moves (menu, not a mail action)
+        "v" => "move-menu",
         // Bulwark's z: undo the last action (as Ctrl+Z)
         "z" => "undo",
         _ => return None,
@@ -321,7 +321,6 @@ pub const MAIL_HELP: &[Section] = &[
         Entry("Ctrl + Q / Shift + I", "Mark as read"),
         Entry("!", "Report spam / Not spam"),
         Entry("v", "Move to"),
-        Entry("l", "Tag"),
         Entry("Ctrl + Z / z", "Undo"),
     ]),
     Section("Global", &[
@@ -524,8 +523,8 @@ mod tests {
         assert_eq!(resolve(Place::Mail, ctx(), BACKSPACE, false, false, false), Action::Pass);
         assert_eq!(mail_key_action("I"), Some("read!"));
         assert_eq!(mail_key_action("u"), Some("unread!"));
-        // the shortcut sheet's l (tag) and v (move) open their menus
-        assert_eq!((mail_key_action("l"), mail_key_action("v")), (Some("tag-menu"), Some("move-menu")));
+        // the shortcut sheet's v opens its menu; l is not bound
+        assert_eq!((mail_key_action("l"), mail_key_action("v")), (None, Some("move-menu")));
         // every single-key hint the palette shows for mail resolves to that command
         for (k, a) in [("r", "reply"), ("a", "reply-all"), ("f", "forward"), ("e", "archive"), ("#", "delete"), ("s", "star"), ("!", "spam")] {
             let via_table = match resolve(Place::Mail, ctx(), k, false, false, false) { Action::Mail(x) => Some(x), _ => mail_key_action(k) };
@@ -784,7 +783,7 @@ mod tests {
             (Place::Mail, "?", Help), (Place::Mail, "r", Mail("reply")), (Place::Mail, "R", Mail("reply-all")), (Place::Mail, "a", Mail("reply-all")),
             (Place::Mail, "f", Mail("forward")), (Place::Mail, "s", Mail("star")), (Place::Mail, "e", Mail("archive")),
             (Place::Mail, "#", Mail("delete")), (Place::Mail, "u", Mail("unread!")), (Place::Mail, "I", Mail("read!")),
-            (Place::Mail, "!", Mail("spam")), (Place::Mail, "l", Mail("tag-menu")), (Place::Mail, "v", Mail("move-menu")),
+            (Place::Mail, "!", Mail("spam")), (Place::Mail, "v", Mail("move-menu")),
             (Place::Calendar, "t", Cal("today")), (Place::Calendar, "j", Cal("next")), (Place::Calendar, "n", Cal("next")),
             (Place::Calendar, "k", Cal("prev")), (Place::Calendar, "p", Cal("prev")), (Place::Calendar, "d", CalView(0)),
             (Place::Calendar, "w", CalView(1)), (Place::Calendar, "m", CalView(2)), (Place::Calendar, "a", CalView(3)),

@@ -183,7 +183,7 @@ fn h09_the_drafts_a_leave_would_save_or_discard_are_listed_by_page() {
     // switching pages keeps both drafts
     assert!(p.open_id(settings::page::GENERAL));
     assert!(p.has_unsaved());
-    assert_eq!(p.unsaved_list(), ["Trusted senders (Privacy & security)", "New folder (Folders & tags)"]);
+    assert_eq!(p.unsaved_list(), ["Trusted senders (Privacy & security)", "New folder (Folders)"]);
 }
 
 #[test]
@@ -241,6 +241,7 @@ fn h08_nested_text_editors_say_done_and_name_the_save_that_stores_them() {
 }
 
 #[test]
+#[ignore = "tags were removed from this fork"]
 fn h05_a_search_shows_tags_and_calendars_with_the_normal_editor_and_returns_after_it() {
     let _scope = settings::CacheScope::new();
     let mut p = Page::new(false, settings::Account::default());

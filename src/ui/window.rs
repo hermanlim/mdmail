@@ -1994,7 +1994,7 @@ impl Shell {
         let inbox = rows.iter().find(|f| mail::mailbox_role(&f.id) == "inbox");
         let inbox_id = inbox.map(|f| f.id.clone());
         let inbox = inbox.map_or(0, |f| f.unread as i64);
-        let tags = mail::tag_rows();
+        let tags: Vec<mail::Tag> = Vec::new(); // tags are not shown in this fork
         self.tree.set_combined_cross_account(crate::unified::cross_account());
         self.tree.set_account(self.tree_account());
         self.tree.set_favourites(mail::favourite_ids());

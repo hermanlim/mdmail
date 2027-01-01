@@ -2773,7 +2773,7 @@ impl Shell {
         self.ai_note_link_policy(&row, crate::assistant::tools::mail::message_links_off(&m));
         if let Some(h) = self.reader.head.as_mut() {
             h.flagged = m["keywords"]["$flagged"] == true;
-            h.tags = rp::tag_chips(&m);
+            h.tags = Vec::new(); // tags are not shown in this fork
             let junk = self.searching.is_none() && self.open.as_deref().is_some_and(|folder| mail::mailbox_role(folder) == "junk");
             h.avatar_sender.junk = junk || mail::in_junk(&m);
         }
@@ -3143,7 +3143,6 @@ impl Shell {
         let move_item = Item::new(d(Cmd::Move), "&Move to…").icon(icons::MOVE_TO).enabled(enabled("move")).sep();
         items.push(move_item.clone().into());
         let tag_row = items.len();
-        items.push(Item::new(d(Cmd::Tag), "&Tag").icon(icons::TAG).enabled(enabled("tag")).into());
         match slot {
             Some("Restore") => {}
             Some(_) => items.push(Item::new(d(Cmd::Mail(SLOT.into())), "Move to &Inbox").icon(icons::INBOX).hint("E").enabled(enabled(SLOT)).into()),
@@ -3210,7 +3209,7 @@ impl Shell {
         let mut items: Vec<MarkedItem<Pick>> = Vec::new();
         let mut tag_row = None;
         let mut move_row = None;
-        for t in overflow.iter().copied().chain([Tool::Move, Tool::Tag].into_iter().filter(|t| !overflow.contains(t))) {
+        for t in overflow.iter().copied().chain([Tool::Move].into_iter().filter(|t| !overflow.contains(t))) {
             let cmd = match t {
                 Tool::Move => Cmd::Move,
                 Tool::Tag => { tag_row = Some(items.len()); Cmd::Tag }
@@ -4240,7 +4239,7 @@ impl Shell {
 
     /// The reader toolbar's buttons as drawn, by name, at their centres (the probes click them).
     fn tool_centres(&self) -> std::collections::BTreeMap<String, [f32; 2]> {
-        [Tool::Archive, Tool::Delete, Tool::Spam, Tool::Move, Tool::Tag, Tool::Unread, Tool::Star, Tool::More].into_iter()
+        [Tool::Archive, Tool::Delete, Tool::Spam, Tool::Move, Tool::Unread, Tool::Star, Tool::More].into_iter()
             .filter_map(|t| self.reader.tool_rect(t).map(|r| (format!("{t:?}"), [r.cx(), r.cy()]))).collect()
     }
 

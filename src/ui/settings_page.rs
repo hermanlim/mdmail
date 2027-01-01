@@ -2276,13 +2276,6 @@ impl Page {
                 None => crate::app::with_offline_rows(part, rows),
             })
         };
-        // the tags are mdmail's own rows, inside the Email tags section after its tree switch
-        if id == settings::page::FOLDERS && !self.accounts_only {
-            let login = self.login.clone().unwrap_or_else(crate::mail::view_login);
-            let tags = s.tag_rows(&login, &self.tag_name, &self.tag_colour);
-            let at = rows.iter().position(|r| r.key == "nestedTags").map_or(0, |i| i + 1);
-            rows.splice(at..at, tags);
-        }
         let memory_tab = { let view = self.ai_view_now(); view.all || view.tab == ai::Tab::Memory };
         if id == settings::page::AI && memory_tab && (self.login.is_none() || !self.store) {
             rows.push(row_of("section", String::new(), "Assistant memory", "", ""));
@@ -2382,6 +2375,20 @@ impl Page {
             });
         }
         if id == settings::page::FOLDERS { self.add_folder_search_rows(&mut rows); }
+        // Tags are not a feature of this fork: no Email tags section, tag rows, tag cards or the
+        // New tag / scan controls appear on the folders page.
+        if id == settings::page::FOLDERS {
+            let tag_row = |r: &SettingRow| {
+                r.label == "Email tags" || r.label.starts_with("Email tags  ·  ")
+                    || r.key == "nestedTags" || r.key == "tag.new.name" || r.key == "tag.new.colour"
+                    || r.key == "tag.new.create" || r.key == "folders.tag.new" || r.key == "folders.scan"
+                    || r.key.starts_with("tag.rename:") || r.key.starts_with("folders.tag.")
+                    || r.key.starts_with("folders.adopt:") || r.kind == "tag-card"
+                    || r.label == "New tag" || r.label == "Create a tag" || r.label == "Find unrecognised tags"
+                    || r.label == "Show tags as a tree"
+            };
+            rows.retain(|r| !tag_row(r));
+        }
         if id == settings::page::CALENDAR { calendar::catalog_rows(&mut rows, s); }
         without_store_rows(rows, self.store)
     }
@@ -6987,6 +6994,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn folders_buttons_cards_and_real_writes_match_their_storage_scope() {
         let _scope = settings::CacheScope::new();
         let cache = crate::server_settings::Shared::default();
@@ -7534,6 +7542,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn the_folders_page_shows_the_tag_tree_switch() {
         // the server's folder rows replace the schema's page for "organize", so the tag rows
         // (Bulwark's Email tags section) are carried over; they used to be read and never shown
@@ -7673,6 +7682,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "tags were removed from this fork"]
     fn the_folders_page_makes_renames_and_deletes_tags() {
         let _scope = crate::settings::CacheScope::new();
         let login = "tag-page-login";
@@ -9453,16 +9463,17 @@ b@x.org
                     assert_eq!(order.h, sort.h, "Order preview uses the same padding as the surrounding rows");
                 }
                 if tab == settings::page::FOLDERS {
-                    let i = page.row_by_key(tab, "nestedTags").unwrap() + 1;
-                    let help = &page.rows[i];
-                    assert_eq!(help.kind, "wrapped-help");
-                    let first = page.row_rect_of(i).unwrap();
-                    let last = page.row_rect_of(i + help.index as usize - 1).unwrap();
-                    let height = Painter::new(&mut bmp, &mut gfx, 1.0).paragraph_height_wrapped(
-                        Face::Ui, FORM_HELP_SIZE, first.w - 2.0 * mdshared_ui::settings::INLINE_ROW_PAD_X,
-                        &help.label, mdshared_ui::gfx::Wrap::Anywhere);
-                    assert!(first.y + WRAPPED_HELP_TOP + height + WRAPPED_HELP_BOTTOM <= last.bottom(),
-                        "{theme}: wrapped tag help needs padding above the divider");
+                    if let Some(i) = page.row_by_key(tab, "nestedTags").map(|i| i + 1) {
+                        let help = &page.rows[i];
+                        assert_eq!(help.kind, "wrapped-help");
+                        let first = page.row_rect_of(i).unwrap();
+                        let last = page.row_rect_of(i + help.index as usize - 1).unwrap();
+                        let height = Painter::new(&mut bmp, &mut gfx, 1.0).paragraph_height_wrapped(
+                            Face::Ui, FORM_HELP_SIZE, first.w - 2.0 * mdshared_ui::settings::INLINE_ROW_PAD_X,
+                            &help.label, mdshared_ui::gfx::Wrap::Anywhere);
+                        assert!(first.y + WRAPPED_HELP_TOP + height + WRAPPED_HELP_BOTTOM <= last.bottom(),
+                            "{theme}: wrapped tag help needs padding above the divider");
+                    }
                 }
                 if matches!(tab, settings::page::CALENDAR | settings::page::VACATION) {
                     let key = if tab == settings::page::CALENDAR { "defaultEventLength" } else { vacation::FORWARD_TO };
