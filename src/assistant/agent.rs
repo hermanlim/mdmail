@@ -4,7 +4,7 @@
 //! (see [`super::block_on`](super::block_on) about runtimes).
 use crate::assistant::config::{self, Kind, Provider};
 use crate::assistant::error::ProviderError;
-use crate::assistant::history::{AssistantTurn, Entry, Raw, ToolCall, ToolResult};
+use crate::assistant::history::{self, AssistantTurn, Entry, Raw, ToolCall, ToolResult};
 use crate::assistant::tools::{self, Ctx, Outcome, STOPPED};
 
 /// `maxSteps`: the most model turns one user message may take.
@@ -47,6 +47,9 @@ pub fn run(
     let settings = &ctx.settings;
     let redactor = settings.provider_redactor();
     let cancel = &ctx.signal;
+    // earlier turns' long tool results are shortened before anything is sent, so a long chat
+    // does not resend every big listing or message body with each request
+    history::trim_earlier_tool_results(history);
     if provider.kind == Kind::Claude {
         let result = super::claude::run(settings, provider, system, history, Some(ctx), cancel, sink)?;
         let turn = Entry::Assistant(result.turn);

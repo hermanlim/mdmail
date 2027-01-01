@@ -135,3 +135,67 @@ fn redact_tool_identity(redactor: &Redactor, id: &mut String, name: &mut String)
     *id = redactor.outgoing(id);
     if super::tools::find(name).is_none() { *name = redactor.outgoing(name); }
 }
+
+/// Longest content kept for a tool result from a turn before the current one: the current
+/// turn's results are untouched (each is capped at `tools::MAX_RESULT` when it is made), older
+/// ones are shortened so the history sent with every request stops growing without bound.
+pub const EARLIER_RESULT_KEEP: usize = 1500;
+
+/// Shorten every tool result in `history` that sits before the last user entry to
+/// [`EARLIER_RESULT_KEEP`] characters, marking the cut. The entries, their order and the tool
+/// calls stay, so replaying to the model is unchanged. True when a result was shortened.
+pub fn trim_earlier_tool_results(history: &mut [Entry]) -> bool {
+    let Some(last_user) = history.iter().rposition(|e| matches!(e, Entry::User { .. })) else { return false };
+    let mut changed = false;
+    for entry in &mut history[..last_user] {
+        let Entry::Tool { results } = entry else { continue };
+        for result in results {
+            let count = result.content.chars().count();
+            if count <= EARLIER_RESULT_KEEP || result.content.contains("(earlier tool result shortened; ") { continue; }
+            let mut cut: String = result.content.chars().take(EARLIER_RESULT_KEEP).collect();
+            cut.push_str(&format!("\n… (earlier tool result shortened; {count} characters were in it)"));
+            result.content = cut;
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(content: &str) -> Entry {
+        Entry::Tool { results: vec![ToolResult { id: "c1".into(), name: "read_message".into(), content: content.into(), is_error: false }] }
+    }
+
+    #[test]
+    fn earlier_tool_results_are_shortened_and_the_current_turn_is_kept() {
+        let long = "x".repeat(EARLIER_RESULT_KEEP + 500);
+        let mut history = vec![
+            Entry::User { text: "old".into() },
+            tool(&long),
+            Entry::Assistant(AssistantTurn { text: "ok".into(), tool_calls: vec![], raw: Raw::OpenAi }),
+            Entry::User { text: "new".into() },
+            tool(&long),
+        ];
+        assert!(trim_earlier_tool_results(&mut history));
+        let Entry::Tool { results } = &history[1] else { unreachable!() };
+        assert!(results[0].content.starts_with(&"x".repeat(100)));
+        assert!(results[0].content.contains("earlier tool result shortened"), "{}", results[0].content);
+        assert_eq!(results[0].content.chars().count(), EARLIER_RESULT_KEEP + "\n… (earlier tool result shortened; 2000 characters were in it)".chars().count());
+        // the current turn's result is untouched
+        let Entry::Tool { results } = &history[4] else { unreachable!() };
+        assert_eq!(results[0].content, long);
+        // nothing left to shorten: a second pass changes nothing
+        assert!(!trim_earlier_tool_results(&mut history[..3]));
+    }
+
+    #[test]
+    fn short_old_results_are_left_alone() {
+        let mut history = vec![Entry::User { text: "a".into() }, tool("short"), Entry::User { text: "b".into() }];
+        let before = history.clone();
+        assert!(!trim_earlier_tool_results(&mut history));
+        assert_eq!(history, before);
+    }
+}
