@@ -15,6 +15,7 @@ A macOS-only build with S/MIME and OpenPGP encryption support, a real menu bar, 
 - macOS: the icon rail (Mail, Calendar, Contacts, Files, Admin, Assistant, Notifications, Settings, account) can sit in the left column (default), horizontally to the right of the search field in the title bar, or be hidden (View menu or command palette); the choice is saved.
 - Assistant: sees the current folder, combined/shared views and the messages on screen; keeps replies brief and shortens earlier tool results to save tokens. Duplicate-contact merging can use the assistant's judgement to pick which card to keep and which name to use.
 - macOS-only codebase: Windows and Linux platform code, packaging and the experimental Servo engine were removed; WKWebView is the reader engine.
+- Security: encrypted mail now shows a clear banner that the sender's signature was not verified; the shell page's inline scripts are allowed by CSP hash instead of `'unsafe-inline'`; upstream auto-updates are disabled in this fork; automation is restricted to test profiles; the single-instance token file is written 0600 in a 0700 folder; S/MIME and PGP key files under the profile folder must be regular, not group/world-readable files. The recipient-key import button is shorter so it fits narrow windows.
 
 ## 0.22.0 — 2026-12-24
 

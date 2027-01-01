@@ -545,12 +545,8 @@ impl Drop for WebKitView {
     }
 }
 
-enum Engine {
-    WebKit(Box<WebKitView>),
-}
-
 pub struct MailWeb {
-    engine: Engine,
+    view: Box<WebKitView>,
 }
 
 impl MailWeb {
@@ -565,97 +561,67 @@ impl MailWeb {
     }
 
     fn build(cx: &mut Cx<'_, Msg>, kind: ViewKind) -> Result<Self, String> {
-        Ok(Self { engine: Engine::WebKit(Box::new(WebKitView::build(cx, kind)?)) })
+        Ok(Self { view: Box::new(WebKitView::build(cx, kind)?) })
     }
 
     pub fn set_file_undo(&self, enabled: bool) {
-        match &self.engine {
-            Engine::WebKit(w) => w.set_file_undo(enabled),
-        }
+        self.view.set_file_undo(enabled)
     }
 
     pub fn file_visible(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.file_visible(),
-        }
+        self.view.file_visible()
     }
 
     pub fn file_loaded(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.file_loaded(),
-        }
+        self.view.file_loaded()
     }
 
     pub fn process_failed(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.process_failed(),
-        }
+        self.view.process_failed()
     }
 
     pub fn file_clear_ready(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.file_clear_ready(),
-        }
+        self.view.file_clear_ready()
     }
 
     pub fn file_failure(&self) -> Option<FileFailure> {
-        match &self.engine {
-            Engine::WebKit(w) => w.file_failure(),
-        }
+        self.view.file_failure()
     }
 
     pub fn expire_file_clear(&self, now: Instant) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.expire_file_clear(now),
-        }
+        self.view.expire_file_clear(now)
     }
 
     pub fn clear_file(&mut self, deadline: Instant) -> bool {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.clear_file(deadline),
-        }
+        self.view.clear_file(deadline)
     }
 
     pub fn show_file(&mut self, generation: u64, html: Option<&str>, pdf: Option<Vec<u8>>, remote: bool) -> Result<(), String> {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.show_file(generation, html, pdf, remote),
-        }
+        self.view.show_file(generation, html, pdf, remote)
     }
 
     pub fn shell_loaded(&mut self) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.shell_loaded(),
-        }
+        self.view.shell_loaded()
     }
 
     pub fn conv(&mut self, on: bool) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.conv(on),
-        }
+        self.view.conv(on)
     }
 
     pub fn set_links_off(&mut self, on: bool) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.set_links_off(on),
-        }
+        self.view.set_links_off(on)
     }
 
     pub fn links_off(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.links_off(),
-        }
+        self.view.links_off()
     }
 
     pub fn monitor_link_check(&mut self, on: bool) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.monitor_link_check(on),
-        }
+        self.view.monitor_link_check(on)
     }
 
     pub fn at(&mut self, y: f32, keep_anchor: bool) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.at(y, keep_anchor),
-        }
+        self.view.at(y, keep_anchor)
     }
 
     pub fn show(&mut self, html: &str, script: bool, bg: &str) -> u64 {
@@ -667,45 +633,31 @@ impl MailWeb {
     }
 
     pub fn show_under(&mut self, html: &str, script: bool, bg: &str, under: super::Under) -> u64 {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.show_under(html, script, bg, under),
-        }
+        self.view.show_under(html, script, bg, under)
     }
 
     pub fn reveal(&mut self, n: u64, fade: bool) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.reveal(n, fade),
-        }
+        self.view.reveal(n, fade)
     }
 
     pub fn set_background(&self, bg: &str) {
-        match &self.engine {
-            Engine::WebKit(w) => w.set_background(bg),
-        }
+        self.view.set_background(bg)
     }
 
     pub fn blank(&mut self, bg: &str) {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.blank(bg),
-        }
+        self.view.blank(bg)
     }
 
     pub fn scroll(&self, key: &str) {
-        match &self.engine {
-            Engine::WebKit(w) => w.scroll(key),
-        }
+        self.view.scroll(key)
     }
 
     pub fn reader_gen(&self) -> u64 {
-        match &self.engine {
-            Engine::WebKit(w) => w.reader_gen(),
-        }
+        self.view.reader_gen()
     }
 
     pub fn layered(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(_) => false,
-        }
+        false
     }
 
 
@@ -744,68 +696,46 @@ impl MailWeb {
 
 
     pub fn seq(&self) -> u64 {
-        match &self.engine {
-            Engine::WebKit(w) => w.seq(),
-        }
+        self.view.seq()
     }
 
     pub fn script(&self, js: &str) {
-        match &self.engine {
-            Engine::WebKit(w) => w.script(js),
-        }
+        self.view.script(js)
     }
 
     pub fn place(&self, cx: &mut Cx<'_, Msg>, slot: Rect, place: Place) {
-        match &self.engine {
-            Engine::WebKit(w) => w.place(cx, slot, place),
-        }
+        self.view.place(cx, slot, place)
     }
 
     pub fn keep_order_this_frame(&self, cx: &mut Cx<'_, Msg>) {
-        match &self.engine {
-            Engine::WebKit(w) => w.keep_order_this_frame(cx),
-        }
+        self.view.keep_order_this_frame(cx)
     }
 
     pub fn capture(&self, cx: &Cx<'_, Msg>) -> Option<(u32, u32, Vec<u8>)> {
-        match &self.engine {
-            Engine::WebKit(w) => w.capture(cx),
-        }
+        self.view.capture(cx)
     }
 
     pub fn prime(&self, still: &(u32, u32, Vec<u8>)) {
-        match &self.engine {
-            Engine::WebKit(w) => w.prime(still),
-        }
+        self.view.prime(still)
     }
 
     pub fn prime_show(&self, slot: Rect, scale: f32, bmp: &mdshared_text::Bitmap) {
-        match &self.engine {
-            Engine::WebKit(w) => w.prime_show(slot, scale, bmp),
-        }
+        self.view.prime_show(slot, scale, bmp)
     }
 
     pub fn preview(&mut self) -> Result<u64, String> {
-        match &mut self.engine {
-            Engine::WebKit(w) => w.preview(),
-        }
+        self.view.preview()
     }
 
     pub fn has_keyboard(&self) -> bool {
-        match &self.engine {
-            Engine::WebKit(w) => w.has_keyboard(),
-        }
+        self.view.has_keyboard()
     }
 
     pub fn focus(&self, into: bool) {
-        match &self.engine {
-            Engine::WebKit(w) => w.focus(into),
-        }
+        self.view.focus(into)
     }
 
     pub fn forget(self, cx: &mut Cx<'_, Msg>) {
-        match self.engine {
-            Engine::WebKit(w) => w.forget(cx),
-        }
+        self.view.forget(cx)
     }
 }

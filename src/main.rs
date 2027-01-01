@@ -705,6 +705,12 @@ pub(crate) fn prepare_message_body(m: &Value) -> Prepared {
             text = body.to_string();
         }
     }
+    if let Some(notice) = m["_securityNotice"].as_str().filter(|s| !s.is_empty()) {
+        match html.as_mut() {
+            Some(h) => *h = format!("<div style=\"border:1px solid #999;border-radius:6px;padding:6px 10px;margin:0 0 12px;font:13px -apple-system,system-ui,sans-serif;opacity:.85\">{}</div>{h}", esc(notice)),
+            None => text = format!("{notice}\n\n{text}"),
+        }
+    }
     let sanitized = html.as_deref().map(|h| mailview::sanitize_mail_html_opts(h, false)).unwrap_or_default();
     // decided on what the page will show: the sanitiser has taken the preconnect/prefetch links out
     let remote = html.is_some() && has_remote_images(&sanitized);

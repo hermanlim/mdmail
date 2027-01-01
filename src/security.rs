@@ -863,7 +863,7 @@ fn rkeys_rows(st: &State, out: &mut Vec<SettingRow>) {
         out.push(row("button", "server.sec.rkeys.import", "", "Save this public key on this computer for encrypting mail to its address.", "Import", false));
         out.push(row("button", "server.sec.rkeys.cancel", "", "", "Cancel", false));
     } else {
-        out.push(row("button", "server.sec.rkeys.new", "", "Import a recipient's PGP public key or S/MIME certificate.", "Import recipient key\u{2026}", false));
+        out.push(row("button", "server.sec.rkeys.new", "", "Import a recipient's PGP public key or S/MIME certificate.", "Import key", false));
     }
 }
 

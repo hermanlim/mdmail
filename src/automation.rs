@@ -53,7 +53,10 @@ pub fn save_file(name: &str, filter: &str, exts: &[&str]) -> Option<std::path::P
 }
 
 pub fn enabled() -> bool {
+    // Only a throwaway test profile: the loopback listener has no authentication and must
+    // never expose the real profile's window to other local processes.
     explicitly_enabled(std::env::var("MDMAIL_AUTOMATION").ok().as_deref())
+        && !crate::profile::is_default(crate::profile::current())
 }
 
 fn explicitly_enabled(value: Option<&str>) -> bool { value == Some("1") }

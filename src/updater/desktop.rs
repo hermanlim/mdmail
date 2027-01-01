@@ -40,7 +40,9 @@ static UPDATE: Mutex<Update> = Mutex::new(Update::Idle);
 static FILES: LazyLock<Option<toolkit::Files>> = LazyLock::new(|| toolkit::installed_files(&APP));
 
 pub fn enabled() -> bool {
-    crate::profile::is_default(crate::profile::current())
+    // This fork is built and installed by hand; an upstream release is neither signed for it
+    // nor contains its changes, and the update feed is not signature-verified beyond HTTPS.
+    false
 }
 
 pub fn on_start() {

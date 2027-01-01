@@ -150,10 +150,26 @@ pub(crate) fn listen(accept: impl Fn(Request) -> bool + Send + Sync + 'static) {
     let greet = format!("mdmail {greet}");
     let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else { return };
     let Ok(port) = listener.local_addr().map(|a| a.port()) else { return };
-    let _ = std::fs::create_dir_all(crate::config_dir());
+    let dir = crate::config_dir();
+    if std::fs::create_dir_all(&dir).is_err() { return; }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     let pid = std::process::id();
     let data = serde_json::json!({"port": port, "token": token, "greet": greet, "pid": pid});
-    if std::fs::write(file(), data.to_string()).is_err() { return; }
+    // the link-injection token is private to this user
+    let path = file();
+    let tmp = dir.join(format!("instance-{}.tmp", std::process::id()));
+    let ok = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(data.to_string().as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if ok.is_err() { let _ = std::fs::remove_file(&tmp); return; }
     MINE.with(|m| *m.borrow_mut() = Some(Endpoint { port, token: token.clone(), greet: greet.clone(), pid }));
     serve(listener, token, greet, accept);
 }

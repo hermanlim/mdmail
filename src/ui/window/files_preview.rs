@@ -1262,16 +1262,9 @@ impl Shell {
     }
 
     fn files_clear_web(&mut self, cx: &mut Cx<'_, Msg>) {
-        if true {
-            // Each WebKit view has its own in-memory store and owns the current PDF.
-            // Drop it on close so neither the page nor its data can be reused.
-            self.files_discard_web(cx);
-            return;
-        }
-        let deadline = cx.now() + std::time::Duration::from_secs(2);
-        if self.files.preview_web.as_mut().is_some_and(|web| web.clear_file(deadline)) {
-            cx.timer_at(FILES_CLEAR_TIMER, deadline);
-        }
+        // Each WebKit view has its own in-memory store and owns the current PDF.
+        // Drop it on close so neither the page nor its data can be reused.
+        self.files_discard_web(cx);
     }
 
     pub(in crate::ui::window) fn files_clear_timeout(&self, cx: &mut Cx<'_, Msg>) {

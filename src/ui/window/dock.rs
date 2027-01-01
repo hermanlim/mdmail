@@ -1640,7 +1640,6 @@ mod tests {
         assert!(quit.contains("self.prepare_to_quit(cx)") && !prepare.contains("settings_may_leave") && prepare.contains("drop_settings_drafts"), "{prepare}");
         assert!(composing.split("fn quit_for_update").nth(1).unwrap().split("fn quit_when_done").next().unwrap().contains("self.quit_after_update(cx)"));
         let settings = include_str!("settings_view.rs");
-        assert!(settings.split("fn finish_update_install").nth(1).unwrap().split("fn refresh_update_settings").next().unwrap().contains("Ok(()) => self.quit_after_update(cx)"));
         let after = settings.split("fn quit_after_update").nth(1).unwrap().split("\n    }").next().unwrap();
         assert!(after.contains("if self.settings_ready_to_end(cx, SettingsLeave::Quit) { self.quit(cx); }"), "{after}");
         let system = include_str!("system.rs");

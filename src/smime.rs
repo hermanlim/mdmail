@@ -517,7 +517,7 @@ fn resolve() -> Option<Key> {
         }
     }
     let dir = crate::config_dir().join("smime");
-    let (Ok(cb), Ok(kb)) = (std::fs::read(dir.join("cert.pem")), std::fs::read(dir.join("key.pem"))) else {
+    let (Some(cb), Some(kb)) = (read_private(&dir.join("cert.pem")), read_private(&dir.join("key.pem"))) else {
         return None;
     };
     pair_of(&cb, &kb).ok()
@@ -531,6 +531,18 @@ pub fn load() -> Option<Key> {
 }
 
 /// A stored pair is always plain PEM (the keystore is the protection).
+/// Read a secret file under the profile's config folder: a regular file (no symlink), not
+/// group- or world-readable, and no larger than 4 MiB. None otherwise.
+pub(crate) fn read_private(path: &std::path::Path) -> Option<Vec<u8>> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    if !md.file_type().is_file() || md.len() > 4 * 1024 * 1024 { return None; }
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        if md.permissions().mode() & 0o077 != 0 { return None; }
+    }
+    std::fs::read(path).ok()
+}
+
 fn pair_of(cert_bytes: &[u8], key_bytes: &[u8]) -> Result<Key, String> {
     let cert = certificate(cert_bytes)?;
     let key = unlock_key(key_bytes, None)?;
@@ -939,6 +951,11 @@ fn apply(message: &mut Value, blob: &str, decoded: Decoded) {
 /// attachments (`SHOWN_FIELD` of S/MIME or OpenPGP) and `marker` the JSON key that points each
 /// one at its parent blob (`"smime"` or `"pgp"`), for the attachment fetch batch.
 pub(crate) fn apply_decoded(message: &mut Value, blob: &str, decoded: Decoded, field: &str, marker: &str) {
+    message["_securityNotice"] = json!(if marker == "smime" {
+        "Encrypted with S/MIME. The sender's signature was not verified."
+    } else {
+        "Encrypted with OpenPGP. The sender's signature was not verified."
+    });
     let Decoded { text, html, attachments, inline } = decoded;
     let mut values = serde_json::Map::new();
     if let Some(text) = text {

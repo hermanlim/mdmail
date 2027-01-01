@@ -132,7 +132,7 @@ fn stored_text() -> Option<String> {
         }
     }
     let path = crate::config_dir().join("pgp").join("keys.asc");
-    std::fs::read_to_string(path).ok().filter(|t| !t.trim().is_empty())
+    smime::read_private(&path).and_then(|b| String::from_utf8(b).ok()).filter(|t| !t.trim().is_empty())
 }
 
 /// The secret keys to try, resolved fresh on every call (no process-lifetime cache), so

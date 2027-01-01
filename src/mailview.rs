@@ -654,11 +654,19 @@ fn stamp_post(js: &str, nonce: &str) -> String {
     )
 }
 
+/// A script's CSP source: `'sha256-…'` over its exact text.
+fn script_hash(js: &str) -> String {
+    use base64::Engine as _;
+    use sha2::Digest;
+    format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(js.as_bytes())))
+}
+
 fn shell_page(shell_js: &str, menu_js: &str) -> String {
     let bg = reader_bg();
+    let scripts = format!("{} {}", script_hash(shell_js), script_hash(menu_js));
     format!(
         "<!doctype html><html style=\"background:{bg}\"><head><meta charset=utf-8>{NO_DNS_PREFETCH}\
-<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' *; font-src * data:; img-src * data:; script-src 'unsafe-inline'; base-uri 'none'; frame-src 'self' about:; object-src 'none'; form-action 'none'\">\
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' *; font-src * data:; img-src * data:; script-src {scripts}; base-uri 'none'; frame-src 'self' about:; object-src 'none'; form-action 'none'\">\
 <style>html,body{{margin:0;padding:0;height:100%;overflow:hidden}}</style></head><body><script>{shell_js}</script><script>{menu_js}</script></body></html>"
     )
 }
