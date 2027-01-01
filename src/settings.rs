@@ -1574,6 +1574,10 @@ impl Settings {
                 if indexing || (!acc.kind.is_empty() && !acc.email.is_empty()) { out.push(text("value", account_detail::KIND, "Account type", "", &acc.kind)); }
                 out.push(text("value", account_detail::SERVER, "Mail server", "", &acc.server));
                 out.push(text("value", account_detail::AUTH, "Authentication", "", &acc.auth));
+                if indexing || !acc.email.is_empty() {
+                    out.push(text("button", "account.avatar", "Account picture", "Shown for this account in the sidebar and account cards.", "Choose picture\u{2026}"));
+                    out.push(text("button", "account.avatar.remove", "Remove account picture", "Show the account\u{2019}s initials instead of a picture.", "Remove"));
+                }
                 out.push(toggle("hideAccountSwitcher", "Hide account switcher", "Hide the account choices in the profile menu.", self.bool("hideAccountSwitcher", false)));
             }
             "addresses" => {

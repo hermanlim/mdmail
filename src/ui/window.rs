@@ -5702,6 +5702,15 @@ impl Shell {
         mlist::draw_tile(p, &self.col, r, name, &initials(name));
     }
 
+    /// An account's picture when one was chosen in Settings > Account, else its initials tile.
+    fn account_avatar(&self, p: &mut Painter, r: Rect, a: &Account) {
+        if let Some(pic) = crate::avatars::account_picture(&account_picture_key(a)) {
+            super::senders::avatar(p, &self.col, r, &a.name, &initials(&a.name), Some(&pic));
+        } else {
+            self.avatar(p, r, &a.name);
+        }
+    }
+
     fn rail_items(&self, cx: &Cx<'_, Msg>, f: &Frame) -> Vec<(RailItem, Rect)> {
         match self.saved.rail {
             RailMode::Left => layout::rail_items(f.rail, &self.m, self.admin_on(), self.assistant_rail_on()),
@@ -5734,10 +5743,12 @@ impl Shell {
             let t = Target::Rail(it);
             if it == RailItem::Account {
                 self.button_fill(p, r, t, false);
-                let name = self.accounts.get(self.active).map(|a| a.name.clone()).unwrap_or_default();
                 let av = m.rail_avatar.min(r.w - 4.0).max(16.0);
                 let a = Rect::new(r.cx() - av / 2.0, r.cy() - av / 2.0, av, av);
-                if name.is_empty() { p.icon(it.icon(), m.rail_icon.min(r.w - 6.0).max(12.0), r.cx(), r.cy(), pal.text); } else { self.avatar(p, a, &name); }
+                match self.accounts.get(self.active).filter(|acct| !acct.name.is_empty()) {
+                    Some(acct) => self.account_avatar(p, a, acct),
+                    None => p.icon(it.icon(), m.rail_icon.min(r.w - 6.0).max(12.0), r.cx(), r.cy(), pal.text),
+                }
                 continue;
             }
             let on = it == self.view && (it.is_view() || it == RailItem::Settings)
@@ -5806,7 +5817,7 @@ impl Shell {
         if self.show_head { self.button_fill(p, s.head, Target::Head, self.menu.is_some()); }
         if let Some(a) = self.accounts.get(self.active).cloned().filter(|_| self.show_head) {
             let av = Rect::new(s.head.x + 8.0, s.head.cy() - m.head_avatar / 2.0, m.head_avatar, m.head_avatar);
-            self.avatar(p, av, &a.name);
+            self.account_avatar(p, av, &a);
             let tx = av.right() + 10.0;
             let tw = s.head.right() - 28.0 - tx;
             // The account name and address share a 1.25 line height (kit.css .acct-head).
@@ -5874,7 +5885,10 @@ impl Shell {
                     if let Some((name, email)) = self.tree.account() {
                         let (name, email) = (name.to_string(), email.to_string());
                         let av = Rect::new(b.x + 10.0, b.cy() - 10.0, 20.0, 20.0);
-                        self.avatar(p, av, &name);
+                        match self.accounts.get(self.active).filter(|a| a.name == name || a.email == email) {
+                            Some(a) => self.account_avatar(p, av, a),
+                            None => self.avatar(p, av, &name),
+                        }
                         let tx = av.right() + 8.0;
                         let tw = (b.right() - 26.0 - tx).max(0.0);
                         p.text(Face::Semibold, m.text, tx, b.cy() - 1.0, &email, pal.text, tw);
@@ -6259,6 +6273,14 @@ fn motion_policy(pref: &str) -> mdshared_ui::anim::Policy {
 /// else `app::initials` (two letters of one word, "?" for none).
 fn initials(name: &str) -> String {
     app::initials(name)
+}
+
+/// The stable local key for an account's chosen picture: its sign-in (or address) and server,
+/// lower-cased so re-signing in with the same account keeps the picture.
+fn account_picture_key(a: &Account) -> String {
+    let id = if !a.login.user.is_empty() { a.login.user.as_str() } else { a.email.as_str() };
+    let server = a.login.server.as_str();
+    format!("{}|{}", id.trim().to_lowercase(), server.trim_end_matches('/').to_lowercase())
 }
 
 /// A top-level system folder row (Inbox, Starred, Drafts, ...: not under "Folders").

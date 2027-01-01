@@ -1331,6 +1331,56 @@ fn decode(key: &str, meta: &Meta, bytes: &[u8]) -> Option<Pic> {
     Some(Pic { image, logo: domain.is_some() || key.starts_with("fav:"), brand_tip })
 }
 
+/// The profile-local folder holding account pictures chosen in Settings > Account.
+fn account_avatar_path(key: &str) -> std::path::PathBuf {
+    let hex: String = key.bytes().map(|b| format!("{b:02x}")).collect();
+    crate::config_dir().join("account-avatars").join(format!("{hex}.img"))
+}
+
+thread_local! {
+    static ACCOUNT_PICS: std::cell::RefCell<std::collections::HashMap<String, Option<Pic>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The custom picture chosen for an account (`key` is the account's stable id), cached for the
+/// session. None when no picture is set or the file no longer decodes.
+pub fn account_picture(key: &str) -> Option<Pic> {
+    ACCOUNT_PICS.with(|c| {
+        if let Some(hit) = c.borrow().get(key) { return hit.clone(); }
+        let pic = std::fs::read(account_avatar_path(key)).ok()
+            .filter(|b| b.len() <= 4 * 1024 * 1024)
+            .and_then(|b| raster(&b))
+            .map(|image| Pic { image, logo: false, brand_tip: None });
+        c.borrow_mut().insert(key.to_owned(), pic.clone());
+        pic
+    })
+}
+
+/// Replace an account's picture with the image in `bytes`; rejects anything that does not
+/// decode as a raster picture, and writes the local copy 0600 in a 0700 folder.
+pub fn set_account_avatar(key: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > 4 * 1024 * 1024 { return Err("The picture is larger than 4 MB.".into()); }
+    let image = raster(bytes).ok_or("That file is not a picture mdmail can read.")?;
+    let path = account_avatar_path(key);
+    let dir = path.parent().ok_or("Could not find the account pictures folder.")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not make the account pictures folder: {e}"))?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
+    let tmp = dir.join(format!(".{}.tmp", path.file_stem().and_then(|s| s.to_str()).unwrap_or("pic")));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Could not save the picture: {e}"))?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)); }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Could not save the picture: {e}"))?;
+    let pic = Pic { image, logo: false, brand_tip: None };
+    ACCOUNT_PICS.with(|c| { c.borrow_mut().insert(key.to_owned(), Some(pic)); });
+    Ok(())
+}
+
+/// Remove the custom picture for an account, falling back to its initials. True when one was set.
+pub fn remove_account_avatar(key: &str) -> bool {
+    let path = account_avatar_path(key);
+    let removed = std::fs::remove_file(&path).is_ok();
+    ACCOUNT_PICS.with(|c| { c.borrow_mut().insert(key.to_owned(), None); });
+    removed
+}
+
 /// Decode an icon or photo and fit it in a square (an icon of 1-2 px is the "no icon" answer).
 pub fn raster(bytes: &[u8]) -> Option<Raster> {
     let reader = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok();

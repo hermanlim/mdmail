@@ -166,6 +166,10 @@ fn removed_draft_rows() -> Vec<crate::ui_types::SettingRow> {
     rows
 }
 
+fn managed_pictures(accounts: &[Account]) -> std::collections::HashMap<String, Option<crate::avatars::Pic>> {
+    accounts.iter().enumerate().map(|(i, a)| (format!("accounts.remove.{i}"), crate::avatars::account_picture(&super::account_picture_key(a)))).collect()
+}
+
 fn managed_rows(accounts: &[Account], active: usize, offline: bool, old_signins: bool) -> Vec<crate::ui_types::SettingRow> {
     let mut rows = account_rows(accounts, active, offline);
     if old_signins {
@@ -228,6 +232,7 @@ impl Shell {
                     if let Some(page) = sh.settings_page.as_mut() {
                         page.managed_accounts = managed_rows(&sh.accounts, sh.active, page.accounts_only, sh.old_signins);
                         page.managed_accounts.extend(drafts);
+                        page.managed_pictures = managed_pictures(&sh.accounts);
                         page.load();
                         cx.request_redraw_all();
                     }
@@ -304,6 +309,7 @@ impl Shell {
             page.open_id(crate::settings::page::ACCOUNT);
         }
         page.managed_accounts = managed_rows(&self.accounts, self.active, page.accounts_only, self.old_signins);
+        page.managed_pictures = managed_pictures(&self.accounts);
         page.load();
         if let Session::Live { client, .. } = &self.session {
             // the pages are this account's: another one's out-of-office data and identities go
@@ -1300,6 +1306,35 @@ impl Shell {
 
     /// Password & sign-in > S/MIME key: the import form's file picker, for the certificate (`cert`)
     /// or the private key. The picked path is shown in the form's row; nothing is read yet.
+    /// Settings > Account > Account picture: choose a raster image for the shown account and
+    /// keep a local copy; the avatar updates in the sidebar, cards and account rows at once.
+    pub(super) fn settings_account_avatar_pick(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(account) = self.accounts.get(self.active).cloned() else {
+            self.status = Status::error("Sign in to an account before choosing a picture.");
+            cx.request_redraw_all();
+            return;
+        };
+        let Some(path) = crate::automation::pick_filtered_files("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"])
+            .and_then(|v| v.into_iter().next()) else { return; };
+        let key = super::account_picture_key(&account);
+        let result = std::fs::read(&path).map_err(|e| format!("Could not read that picture: {e}"))
+            .and_then(|bytes| crate::avatars::set_account_avatar(&key, &bytes));
+        self.status = match result {
+            Ok(()) => Status::success("Account picture updated."),
+            Err(e) => Status::error(e),
+        };
+        if let Some(page) = self.settings_page.as_mut() { page.managed_pictures = managed_pictures(&self.accounts); }
+        cx.request_redraw_all();
+    }
+
+    pub(super) fn settings_account_avatar_remove(&mut self, cx: &mut Cx<'_, Msg>) {
+        let Some(account) = self.accounts.get(self.active).cloned() else { return; };
+        let removed = crate::avatars::remove_account_avatar(&super::account_picture_key(&account));
+        self.status = if removed { Status::success("Account picture removed.") } else { Status::info("This account has no picture.") };
+        if let Some(page) = self.settings_page.as_mut() { page.managed_pictures = managed_pictures(&self.accounts); }
+        cx.request_redraw_all();
+    }
+
     pub(super) fn settings_smime_pick(&mut self, cx: &mut Cx<'_, Msg>, cert: bool) {
         let Some(path) = crate::automation::pick_files().and_then(|v| v.into_iter().next()) else { return };
         let path = path.to_string_lossy().into_owned();
@@ -1847,6 +1882,8 @@ impl Shell {
                     });
                 });
             }
+            "account.avatar" => self.settings_account_avatar_pick(cx),
+            "account.avatar.remove" => self.settings_account_avatar_remove(cx),
             "accounts.add" if matches!(self.session, Session::SignIn(_)) => self.close_offline_accounts(cx),
             "accounts.add" => self.add_account(cx),
             "accounts.remove-old" if self.old_signins => self.ask_open(super::folder_menu::Ask::RemoveOldSignIns),

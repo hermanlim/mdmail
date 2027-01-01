@@ -249,10 +249,15 @@ pub(super) fn draw_rows(page: &Page, p: &mut Painter, pal: &Palette, body: Rect)
             if extra > 0 { p.fill(Rect::new(rect.x + 1.0, rect.bottom() - 1.0, (rect.w - 2.0).max(0.0), (last.bottom() - rect.bottom() - 3.0).max(0.0)), fill); }
             let avatar = Rect::new(rect.x + 14.0, rect.cy() - 14.0, 28.0, 28.0);
             let tint = if row.on { pal.accent } else { pal.muted };
-            p.rbox(avatar, 14.0, mdshared_ui::gfx::mix(fill, tint, 0.18));
-            let letters = crate::ui::contacts_page::initials_of(&row.label);
-            let letters_w = p.measure(Face::Semibold, 11.0, &letters);
-            p.text(Face::Semibold, 11.0, avatar.cx() - letters_w / 2.0, avatar.cy(), &letters, tint, avatar.w);
+            if let Some(pic) = page.managed_pictures.get(&row.key).and_then(|p| p.as_ref()) {
+                p.rbox(avatar, 14.0, mdshared_ui::gfx::mix(fill, tint, 0.18));
+                p.image(pic.image.as_raw(), pic.image.width(), pic.image.height(), avatar, 14.0, 1.0);
+            } else {
+                p.rbox(avatar, 14.0, mdshared_ui::gfx::mix(fill, tint, 0.18));
+                let letters = crate::ui::contacts_page::initials_of(&row.label);
+                let letters_w = p.measure(Face::Semibold, 11.0, &letters);
+                p.text(Face::Semibold, 11.0, avatar.cx() - letters_w / 2.0, avatar.cy(), &letters, tint, avatar.w);
+            }
             if extra > 0 {
                 // the name and the caption wrap as `card_layout` measured them
                 let wrap = mdshared_ui::gfx::Wrap::Anywhere;
