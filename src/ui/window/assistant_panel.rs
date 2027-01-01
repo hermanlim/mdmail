@@ -1458,7 +1458,7 @@ impl Shell {
 
     /// The window's current view for the assistant's turn: the page, and on the mail page the
     /// folder (or tag) and list the user is looking at, with its account and login ids.
-    fn ai_view_context(&self) -> context::ViewContext {
+    fn ai_view_context(&self, sources: &Sources) -> context::ViewContext {
         let mut v = context::ViewContext { view: self.view.label().to_string(), ..Default::default() };
         if self.view != RailItem::Mail {
             return v;
@@ -1468,18 +1468,54 @@ impl Shell {
         v.search = self.searching.as_ref().map(|s| s.text.clone()).filter(|t| !t.trim().is_empty());
         if let Some(id) = self.open.as_deref() {
             let boxes = mail::mailboxes();
-            v.folder = context::mailbox_path(&boxes, id);
+            if let Some((label, virtual_)) = context::folder_view(id, &boxes) {
+                v.folder = Some(label);
+                v.folder_virtual = virtual_;
+            }
         } else if let Some(id) = self.open_tag.as_deref() {
             v.tag = self.tree.tag(id).map(|t| t.name.clone());
         }
+        v.listed = self.ai_listed_rows(sources);
         if let Session::Live { client } = &self.session {
             v.account = Some(client.username.clone()).filter(|u| !u.is_empty());
-            let account = if self.open.is_some() || self.open_tag.is_some() { mail::mailboxes_account() } else { String::new() };
-            let account = if account.is_empty() { client.account.clone() } else { account };
+            let shared = self.open.as_deref().and_then(crate::shared_mail::folder_ref).map(|(_, a, _)| a.to_string());
+            let account = if let Some(shared_account) = &shared {
+                if let Some(owner) = crate::shared_mail::owner_address(client.login_key(), shared_account) {
+                    v.account = Some(owner);
+                }
+                shared_account.clone()
+            } else {
+                let account = if self.open.is_some() || self.open_tag.is_some() { mail::mailboxes_account() } else { String::new() };
+                if account.is_empty() { client.account.clone() } else { account }
+            };
             if !account.is_empty() { v.account_id = Some(account); }
             v.login = Some(client.login_key().to_owned()).filter(|l| !l.is_empty());
         }
         v
+    }
+
+    /// The messages the list visibly shows, top to bottom, with the three ids the tools take.
+    /// Capped at [`context::MAX_LISTED_ROWS`]; empty when the list is not on screen (or in the
+    /// demo, where rows have no real identities).
+    fn ai_listed_rows(&self, sources: &Sources) -> Vec<context::ListedRow> {
+        let mut out = Vec::new();
+        for i in self.mlist.visible_rows() {
+            if out.len() >= context::MAX_LISTED_ROWS { break; }
+            let Some(row) = self.mlist.rows.get(i) else { continue };
+            let Some((id, _)) = row_identity(&row.id, sources) else { continue };
+            out.push(context::ListedRow {
+                login: id.login,
+                account: id.account,
+                id: id.id,
+                from: row.sender.clone(),
+                subject: row.subject.clone(),
+                date: row.time.clone(),
+                unread: row.unread,
+                flagged: row.flagged,
+                selected: self.mlist.sel.contains(i),
+            });
+        }
+        out
     }
 
     fn ai_link_identity(&self, row: &str, sources: &Sources) -> Option<MessageId> {
@@ -1633,7 +1669,7 @@ impl Shell {
         }
         let opened = opened.map(|(id, _)| id);
         let conversation = self.ai.conversation.take();
-        let view_context = self.ai_view_context();
+        let view_context = self.ai_view_context(&sources);
         let mut run = Run::new(visible.map(|row| (row, opened.clone())), passage_subject);
         let (id, cancel, approval_scope) = (run.id.clone(), run.cancel.clone(), run.approval_scope.clone());
         let generation = app::session_gen();
