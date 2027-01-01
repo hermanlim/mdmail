@@ -124,6 +124,13 @@ pub(crate) fn receive_desktop_notification(
     post::hop(move |shell, cx| shell.queue_desktop_notification(cx, activation, reminder));
 }
 
+/// A menu bar command from AppKit (the target in `platform/macos.m`): run it on the window's UI
+/// thread.
+#[cfg(target_os = "macos")]
+pub(crate) fn receive_menu_command(command: String) -> bool {
+    post::hop(move |shell, cx| shell.menu_bar_command(cx, &command))
+}
+
 /// Opens the window and runs it until it closes. `demo`: the demo data source instead of the
 /// remembered session (see `demo::enabled`).
 pub fn run(demo: bool) -> std::io::Result<()> {

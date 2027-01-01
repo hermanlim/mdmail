@@ -20,6 +20,7 @@ extern "C" {
         profile: *const c_char,
     ) -> bool;
     fn mdmail_macos_proxy(url: *const c_char) -> *mut c_char;
+    fn mdmail_macos_install_menu();
 }
 
 pub(crate) fn title_inset(window: &winit::window::Window, windowed: &std::cell::Cell<f32>) -> f32 {
@@ -55,6 +56,25 @@ pub(crate) fn initialize() {
     unsafe {
         mdmail_macos_initialize(!crate::automation::enabled());
     }
+}
+
+/// Build the menu bar and install it, replacing winit's default app menu. Called from
+/// `Shell::start` once the window exists (after winit has created its own menu at launch).
+pub(crate) fn install_menu() {
+    unsafe { mdmail_macos_install_menu(); }
+}
+
+/// Called from the menu bar's target on the main thread with a command id; posts the command
+/// to the window's UI thread.
+#[no_mangle]
+extern "C" fn mdmail_menu_command(command: *const c_char) {
+    if command.is_null() {
+        return;
+    }
+    let Ok(command) = (unsafe { CStr::from_ptr(command) }).to_str() else {
+        return;
+    };
+    crate::ui::receive_menu_command(command.to_owned());
 }
 
 #[no_mangle]

@@ -347,3 +347,147 @@ char *mdmail_macos_proxy(const char *value) {
         return NULL;
     }
 }
+
+// ------------------------------------------------------------------ menu bar
+
+extern void mdmail_menu_command(const char *command);
+
+@interface MDMailMenuTarget : NSObject
+- (void)menuCommand:(NSMenuItem *)item;
+@end
+
+@implementation MDMailMenuTarget
++ (SEL)responderSelectorForCommand:(NSString *)command {
+    if ([command isEqualToString:@"undo"]) return @selector(undo:);
+    if ([command isEqualToString:@"redo"]) return @selector(redo:);
+    if ([command isEqualToString:@"cut"]) return @selector(cut:);
+    if ([command isEqualToString:@"copy"]) return @selector(copy:);
+    if ([command isEqualToString:@"paste"]) return @selector(paste:);
+    if ([command isEqualToString:@"select-all"]) return @selector(selectAll:);
+    return NULL;
+}
+- (void)menuCommand:(NSMenuItem *)item {
+    id represented = item.representedObject;
+    if (![represented isKindOfClass:NSString.class]) return;
+    NSString *command = (NSString *)represented;
+    SEL selector = [MDMailMenuTarget responderSelectorForCommand:command];
+    // A native text view (a WKWebView page, a field) takes the edit action through the
+    // responder chain; mdmail's own drawn fields and lists get the key event back through Rust.
+    if (selector && [NSApp sendAction:selector to:nil from:item]) return;
+    mdmail_menu_command(command.UTF8String);
+}
+@end
+
+static NSMenuItem *menuCommandItem(NSMenu *menu, NSString *title, NSString *command, NSString *key, NSEventModifierFlags extra, id target) {
+    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(menuCommand:) keyEquivalent:(key ? key : @"")];
+    item.target = target;
+    item.representedObject = command;
+    if (key.length) item.keyEquivalentModifierMask = NSEventModifierFlagCommand | extra;
+    return item;
+}
+
+static NSMenuItem *menuNativeItem(NSMenu *menu, NSString *title, SEL action, NSString *key, NSEventModifierFlags extra) {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:(key ? key : @"")];
+    if (key.length) item.keyEquivalentModifierMask = NSEventModifierFlagCommand | extra;
+    return item;
+}
+
+static void menuSeparator(NSMenu *menu) {
+    [menu addItem:[NSMenuItem separatorItem]];
+}
+
+static void addMenu(NSMenu *mainMenu, NSString *title, NSMenu *submenu) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    item.submenu = submenu;
+    [mainMenu addItem:item];
+}
+
+/// Builds the application's menu bar and installs it, replacing winit's default app menu.
+void mdmail_macos_install_menu(void) {
+    @autoreleasepool {
+        static MDMailMenuTarget *target;
+        if (!target) target = [MDMailMenuTarget new];
+        NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"mdmail"];
+
+        // The application menu: macOS takes the first menu as the app menu.
+        NSMenu *app = [[NSMenu alloc] initWithTitle:@"mdmail"];
+        menuNativeItem(app, @"About mdmail", @selector(orderFrontStandardAboutPanel:), @"", 0);
+        menuSeparator(app);
+        menuCommandItem(app, @"Settings…", @"settings", @",", 0, target);
+        menuSeparator(app);
+        NSMenu *services = [[NSMenu alloc] initWithTitle:@"Services"];
+        NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:@"Services" action:nil keyEquivalent:@""];
+        servicesItem.submenu = services;
+        [app addItem:servicesItem];
+        menuSeparator(app);
+        menuNativeItem(app, @"Hide mdmail", @selector(hide:), @"h", 0);
+        menuNativeItem(app, @"Hide Others", @selector(hideOtherApplications:), @"h", NSEventModifierFlagOption);
+        menuNativeItem(app, @"Show All", @selector(unhideAllApplications:), @"", 0);
+        menuSeparator(app);
+        menuCommandItem(app, @"Quit mdmail", @"quit", @"q", 0, target);
+        addMenu(mainMenu, @"mdmail", app);
+
+        NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+        menuCommandItem(file, @"New Message", @"compose", @"n", 0, target);
+        menuSeparator(file);
+        menuCommandItem(file, @"Close Window", @"close-window", @"w", 0, target);
+        addMenu(mainMenu, @"File", file);
+
+        NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+        menuCommandItem(edit, @"Undo", @"undo", @"z", 0, target);
+        menuCommandItem(edit, @"Redo", @"redo", @"z", NSEventModifierFlagShift, target);
+        menuSeparator(edit);
+        menuCommandItem(edit, @"Cut", @"cut", @"x", 0, target);
+        menuCommandItem(edit, @"Copy", @"copy", @"c", 0, target);
+        menuCommandItem(edit, @"Paste", @"paste", @"v", 0, target);
+        menuCommandItem(edit, @"Select All", @"select-all", @"a", 0, target);
+        addMenu(mainMenu, @"Edit", edit);
+
+        NSMenu *view = [[NSMenu alloc] initWithTitle:@"View"];
+        menuCommandItem(view, @"Go to Mail", @"go:mail", @"1", 0, target);
+        menuCommandItem(view, @"Go to Calendar", @"go:calendar", @"2", 0, target);
+        menuCommandItem(view, @"Go to Contacts", @"go:contacts", @"3", 0, target);
+        menuCommandItem(view, @"Go to Files", @"go:files", @"4", 0, target);
+        menuSeparator(view);
+        menuCommandItem(view, @"Show/Hide Sidebar", @"fold", @"", 0, target);
+        menuCommandItem(view, @"Show/Hide Assistant", @"assistant", @"", 0, target);
+        menuSeparator(view);
+        menuCommandItem(view, @"Search", @"search", @"f", 0, target);
+        menuCommandItem(view, @"Search Filters", @"search-filters", @"f", NSEventModifierFlagShift, target);
+        menuSeparator(view);
+        menuCommandItem(view, @"Command Palette", @"palette", @"k", 0, target);
+        menuCommandItem(view, @"Keyboard Shortcuts", @"shortcuts", @"", 0, target);
+        menuCommandItem(view, @"Toggle Light/Dark Theme", @"theme", @"", 0, target);
+        menuSeparator(view);
+        menuCommandItem(view, @"Refresh", @"refresh", @"", 0, target);
+        addMenu(mainMenu, @"View", view);
+
+        NSMenu *mail = [[NSMenu alloc] initWithTitle:@"Mail"];
+        menuCommandItem(mail, @"Reply", @"mail:reply", @"r", 0, target);
+        menuCommandItem(mail, @"Reply All", @"mail:reply-all", @"r", NSEventModifierFlagShift, target);
+        menuCommandItem(mail, @"Forward", @"mail:forward", @"g", NSEventModifierFlagShift, target);
+        menuSeparator(mail);
+        menuCommandItem(mail, @"Archive", @"mail:archive", @"", 0, target);
+        menuCommandItem(mail, @"Delete", @"mail:delete", @"", 0, target);
+        menuSeparator(mail);
+        menuCommandItem(mail, @"Mark as Read", @"mail:read", @"u", NSEventModifierFlagShift, target);
+        menuCommandItem(mail, @"Mark as Unread", @"mail:unread", @"u", 0, target);
+        menuCommandItem(mail, @"Star / Unstar", @"mail:star", @"", 0, target);
+        menuCommandItem(mail, @"Report Spam / Not Spam", @"mail:spam", @"", 0, target);
+        menuSeparator(mail);
+        menuCommandItem(mail, @"Expand All Messages", @"mail:expand-all", @"", 0, target);
+        menuCommandItem(mail, @"Collapse All Messages", @"mail:collapse-all", @"", 0, target);
+        addMenu(mainMenu, @"Mail", mail);
+
+        NSMenu *window = [[NSMenu alloc] initWithTitle:@"Window"];
+        menuNativeItem(window, @"Minimize", @selector(performMiniaturize:), @"m", 0);
+        menuNativeItem(window, @"Zoom", @selector(performZoom:), @"", 0);
+        menuSeparator(window);
+        menuNativeItem(window, @"Bring All to Front", @selector(arrangeInFront:), @"", 0);
+        addMenu(mainMenu, @"Window", window);
+
+        NSApp.mainMenu = mainMenu;
+        NSApp.servicesMenu = services;
+        NSApp.windowsMenu = window;
+    }
+}

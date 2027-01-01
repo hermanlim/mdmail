@@ -6428,6 +6428,8 @@ impl App for Shell {
         // Set NOACTIVATE before restoring a background test window.
         if self.background { self.no_activate(cx); }
         self.restore_window(cx);
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::install_menu();
         self.responsive = layout::Responsive::at(layout::client_size(cx).0);
         if self.background && crate::automation::enabled() {
             if let Some(path) = std::env::var_os("MDMAIL_STARTUP_SHOT").and_then(|p| super::shot::check(&p.to_string_lossy()).ok()) {
@@ -8928,6 +8930,23 @@ fn mac_control_click(event: Event, mods: Mods, mac: bool) -> Event {
         }
     }
     event
+}
+
+#[test]
+fn menu_bar_commands_replay_the_app_shortcuts_as_keys() {
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let map = |c: &str| Shell::menu_key_for(c);
+    assert_eq!(map("undo"), Some((KeyName::Char('z'), ctrl)));
+    assert_eq!(map("redo"), Some((KeyName::Char('z'), Mods { shift: true, ..ctrl })));
+    assert_eq!(map("copy"), Some((KeyName::Char('c'), ctrl)));
+    assert_eq!(map("paste"), Some((KeyName::Char('v'), ctrl)));
+    assert_eq!(map("select-all"), Some((KeyName::Char('a'), ctrl)));
+    assert_eq!(map("search-filters"), Some((KeyName::Char('f'), Mods { shift: true, ..ctrl })));
+    assert_eq!(map("palette"), Some((KeyName::Char('k'), ctrl)));
+    assert_eq!(map("refresh"), Some((KeyName::F(5), Mods::default())));
+    // menu items that are not shortcuts have no key of their own
+    assert_eq!(map("mail:reply"), None);
+    assert_eq!(map("quit"), None);
 }
 
 #[test]

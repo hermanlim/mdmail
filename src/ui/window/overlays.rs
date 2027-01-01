@@ -612,6 +612,59 @@ impl Shell {
         }
     }
 
+    /// The key event a macOS menu bar command stands for, when it acts as its keyboard chord
+    /// (so the focused field, list or reader handles it exactly as a key press does). `ctrl` is
+    /// the primary modifier (Command on macOS).
+    pub(super) fn menu_key_for(command: &str) -> Option<(KeyName, Mods)> {
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        Some(match command {
+            "refresh" => (KeyName::F(5), Mods::default()),
+            "palette" => (KeyName::Char('k'), ctrl),
+            "search" => (KeyName::Char('f'), ctrl),
+            "search-filters" => (KeyName::Char('f'), Mods { shift: true, ..ctrl }),
+            "undo" => (KeyName::Char('z'), ctrl),
+            "redo" => (KeyName::Char('z'), Mods { shift: true, ..ctrl }),
+            "cut" => (KeyName::Char('x'), ctrl),
+            "copy" => (KeyName::Char('c'), ctrl),
+            "paste" => (KeyName::Char('v'), ctrl),
+            "select-all" => (KeyName::Char('a'), ctrl),
+            _ => return None,
+        })
+    }
+
+    /// A command chosen from the macOS menu bar: the same action as its keyboard chord or
+    /// palette entry. Text-editing and focus commands are replayed as their key press so the
+    /// focused control behaves exactly as it does from the keyboard.
+    pub(in crate::ui) fn menu_bar_command(&mut self, cx: &mut Cx<'_, Msg>, command: &str) {
+        if command == "quit" {
+            return self.quit_asking(cx);
+        }
+        if self.switching || self.signing_out || self.account_transition_active() {
+            return;
+        }
+        if let Some((name, mods)) = Self::menu_key_for(command) {
+            self.event(cx, Event::Key(KeyPress { name: Some(name), mods, text: None, repeat: false }));
+            return;
+        }
+        match command {
+            "close-window" => self.close_window(cx),
+            "settings" => self.palette_command(cx, "go:settings"),
+            "compose" => self.palette_command(cx, "compose"),
+            "shortcuts" => self.sheet_open(cx),
+            "theme" => self.palette_command(cx, "theme"),
+            "fold" => if self.view == RailItem::Mail && self.has_folders() && !self.signed_out() { self.toggle_fold(cx); },
+            "assistant" => if self.view == RailItem::Mail && !self.signed_out() { self.ai_toggle(cx); },
+            "go:mail" | "go:calendar" | "go:contacts" | "go:files" | "go:admin" => self.palette_command(cx, command),
+            c if c.starts_with("mail:") => {
+                if self.view == RailItem::Mail && !self.signed_out() && !self.targets(self.mail_commands_use_list()).is_empty() {
+                    self.palette_command(cx, c);
+                }
+            }
+            _ => {}
+        }
+        cx.request_redraw_all();
+    }
+
     fn schedule_global_search(&mut self, cx: &mut Cx<'_, Msg>) {
         let Some(host) = self.ov.pal.as_mut().filter(|host| host.global.is_some()) else { return };
         host.global = Some(GlobalSearch::default());
