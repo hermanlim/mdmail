@@ -130,15 +130,16 @@ pub(super) fn tools() -> Vec<Tool> {
         change("move_contact", "Move a contact to another address book of the same account.",
             obj(json!({"id": id(), "addressBook": str_("Destination address book name or id.")}), &["id", "addressBook"]),
             describe_move, moved),
-        read("find_duplicate_contacts", "Find contacts that look like duplicates (same name, email or phone), as the Duplicates view does. Returns groups of ids for merge_contacts.",
+        read("find_duplicate_contacts", "Find contacts that look like duplicates (same name, email or phone), as the Duplicates view does. Returns groups of ids for merge_contacts; each contact carries its photo flag and created/updated times so you can choose which card to keep.",
             obj(json!({}), &[]), duplicates),
         Tool {
             risk: Risk::Confirm, describe: Some(describe_merge),
             details: Some(|a| a["_details"].as_str().map(str::to_owned)),
             confirm_label: Some(|_| Some("Merge contacts".into())),
-            ..read("merge_contacts", "Merge duplicate contacts into one card, as the Duplicates view does: every email, phone and other detail is kept on one card and the others are deleted. The user is always asked first and sees the merged card.",
+            ..read("merge_contacts", "Merge duplicate contacts into one card, as the Duplicates view does: every email, phone and other detail is kept on one card and the others are deleted. The user is always asked first and sees the merged card. Pass keep to choose which card survives when the user asks you to decide or one card is clearly the better record (more complete, has a photo, in the preferred address book); keeping a card also keeps its name when the names differ unless keepNameFrom names another.",
                 obj(json!({"ids": str_list("Two or more contact ids from the same account."),
-                    "keepNameFrom": str_("When the names differ: the id of the contact whose name to keep.")}), &["ids"]), merge)
+                    "keep": str_("The id of the contact whose card should survive. Omit to keep the newest card (or the one in a contact group)."),
+                    "keepNameFrom": str_("When the names differ: the id of the contact whose name to keep. Defaults to the kept card when keep is given.")}), &["ids"]), merge)
         },
         Tool {
             details: Some(|a| a["_details"].as_str().map(str::to_owned)),
@@ -796,6 +797,19 @@ fn moved(a: &Value, ctx: &Ctx) -> Result<Outcome, String> {
 
 // ---------------------------------------------------------------- duplicates and merge
 
+/// [`summary`] for duplicate review: adds the photo flag and the server's created/updated
+/// times, which help choose which card should survive the merge.
+fn duplicate_summary(t: &Target, card: &Value, books: &[Value], redactor: &super::super::redact::Redactor) -> Value {
+    let mut s = summary(t, card, books, true, redactor);
+    if let Some(o) = s.as_object_mut() {
+        if cx::photo_entry(card).is_some() { o.insert("photo".into(), json!(true)); }
+        for key in ["created", "updated"] {
+            if let Some(at) = card[key].as_str().filter(|v| !v.is_empty()) { o.insert(key.into(), json!(at)); }
+        }
+    }
+    s
+}
+
 fn duplicates(_: &Value, ctx: &Ctx) -> Result<Outcome, String> {
     let redactor = ctx.settings.provider_redactor();
     let mut out = vec![];
@@ -807,7 +821,7 @@ fn duplicates(_: &Value, ctx: &Ctx) -> Result<Outcome, String> {
             let evidence = crate::contact_merge::match_evidence(&members);
             let shared: std::collections::BTreeSet<&String> = evidence.iter().flatten().collect();
             out.push(json!({
-                "contacts": members.iter().map(|c| summary(&t, c, &books, true, &redactor)).collect::<Vec<_>>(),
+                "contacts": members.iter().map(|c| duplicate_summary(&t, c, &books, &redactor)).collect::<Vec<_>>(),
                 "shared": shared,
                 "namesDiffer": crate::contact_merge::conflicting_names(&members),
             }));
@@ -894,6 +908,14 @@ fn describe_merge(a: &mut Value, ctx: &Ctx) -> Result<String, String> {
         }
         _ => None,
     };
+    let keep_card = match a.get("keep") {
+        Some(Value::String(spec)) if !spec.trim().is_empty() => {
+            let local = records::local_id(&t, spec.trim()).ok_or("keep must be one of the contacts being merged.")?;
+            if !raw.iter().any(|id| *id == local) { return Err("keep must be one of the contacts being merged.".into()); }
+            Some(local.to_owned())
+        }
+        _ => None,
+    };
     // the cards first, under one state, then everything that may refer to them
     let reply = t.request(ctx, GET, json!({"ids": raw}))?;
     let state = reply["state"].clone();
@@ -901,6 +923,12 @@ fn describe_merge(a: &mut Value, ctx: &Ctx) -> Result<String, String> {
     if !state.is_string() { return Err("Could not verify contact references.".into()); }
     let fresh: Vec<Value> = raw.iter().map(|id| reply["list"].as_array().and_then(|l| l.iter().find(|c| c["id"] == *id && !group(c))).cloned()
         .ok_or_else(|| cx::CONTACT_CHANGED.to_owned())).collect::<Result<_, _>>()?;
+    // Keeping a card keeps its name when the names differ, unless keepNameFrom chose another.
+    let name_from = match name_from {
+        Some(id) => Some(id),
+        None if keep_card.is_some() && crate::contact_merge::conflicting_names(&fresh) => keep_card.clone(),
+        None => None,
+    };
     let all = books(&t, ctx)?;
     for card in &fresh {
         if !all.iter().any(|b| belongs(card, b) && !read_only(&t, b)) {
@@ -908,7 +936,7 @@ fn describe_merge(a: &mut Value, ctx: &Ctx) -> Result<String, String> {
         }
     }
     let inventory = inventory(&t, ctx)?;
-    let plan = cx::merge_with_references(&fresh, &inventory, name_from.as_deref())?;
+    let plan = cx::merge_with_references_keeping(&fresh, &inventory, name_from.as_deref(), keep_card.as_deref())?;
     // a card that only refers to the merged ones is changed too: it must be in a writable book
     for id in plan.update.keys() {
         let card = inventory.iter().find(|c| c["id"] == id.as_str()).ok_or("Could not verify contact references.")?;

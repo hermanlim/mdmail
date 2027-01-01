@@ -427,6 +427,40 @@ fn duplicates_are_found_and_merged_after_the_user_sees_the_kept_card() {
 }
 
 #[test]
+fn merge_contacts_keeps_the_card_chosen_and_its_name_over_the_newest() {
+    let s = fuller().object("a", "ContactCard", json!({"id": "c6", "kind": "individual", "uid": "urn:uuid:test-6",
+        "addressBookIds": {"personal": true}, "name": {"full": "Samuel Lee"},
+        "emails": {"e0": {"address": "sam@example.test"}}, "phones": {"p0": {"number": "+47 555 77 777"}}}));
+    let (c, h) = context(&s, Actions::Ask, true);
+    // c5 is the fuller card, c6 has a different spelling of the name; the assistant keeps c6
+    let out = call(&c, "merge_contacts", json!({"ids": ["l1/a/c4", "l1/a/c5", "l1/a/c6"], "keep": "c6"}));
+    assert!(out.starts_with("Merged; 2 duplicate cards deleted."), "{out}");
+    let details = h.asked().pop().unwrap().details.unwrap();
+    assert!(details.contains("Kept: Samuel Lee (Personal), card l1/a/c6"), "{details}");
+    let left: Vec<Value> = s.objects("a", "ContactCard").into_iter().filter(|c| c["emails"]["e0"]["address"] == "sam@example.test").collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["id"], "c6");
+    assert_eq!(left[0]["name"]["full"], "Samuel Lee", "keeping a card keeps its name");
+    let emails: Vec<&str> = left[0]["emails"].as_object().unwrap().values().filter_map(|e| e["address"].as_str()).collect();
+    assert!(emails.contains(&"sam@other.test"), "{emails:?}");
+    assert_eq!(left[0]["phones"]["p0"]["number"], "+47 555 77 777");
+    // a keepNameFrom another id still wins over the kept card's name
+    let s = fuller();
+    let (c, _) = context(&s, Actions::Ask, true);
+    call(&c, "merge_contacts", json!({"ids": ["l1/a/c4", "l1/a/c5"], "keep": "c4"}));
+    let left: Vec<Value> = s.objects("a", "ContactCard").into_iter().filter(|c| c["id"] == "c4" || c["id"] == "c5").collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["id"], "c4", "the chosen card survives");
+    // keep must be one of the cards being merged
+    let s = fuller();
+    let (c, h) = context(&s, Actions::Ask, true);
+    let err = run_tool(&ToolCall { id: "t".into(), name: "merge_contacts".into(),
+        args: json!({"ids": ["l1/a/c4", "l1/a/c5"], "keep": "l1/a/c3"}), invalid: false }, &c).unwrap_err();
+    assert!(err.contains("keep must be one of the contacts being merged"), "{err}");
+    assert!(h.asked().is_empty() && s.calls("ContactCard/set").is_empty());
+}
+
+#[test]
 fn vcard_import_from_an_attachment_asks_with_the_count_and_export_round_trips_unknown_properties() {
     let s = fuller();
     let (c, h) = context(&s, Actions::Auto, true);

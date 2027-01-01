@@ -111,7 +111,7 @@ These need "calendar tasks" switched on. If it is off, the assistant has no task
 - Add a contact (always asks when it has an email or phone) with names, nickname, work details, several emails and phones with their types, addresses, websites, dates, categories, favourite star and a photo from a picture attached to a message.
 - Change a contact one entry at a time. The rest of the card is kept.
 - Move a contact to another address book in the same account.
-- Find duplicate contacts and merge them. Merging always asks, and you see the merged card.
+- Find duplicate contacts and merge them. Merging always asks, and you see the merged card. You can choose which card is kept (`keep`) and which name to keep when the names differ (`keepNameFrom`); duplicate results list each card's photo and created/updated times to help choose.
 - Import contacts from a vCard file attached to a message. This always asks and says how many.
 - Give contacts or a whole address book as vCard text.
 - Delete a contact. This always asks.

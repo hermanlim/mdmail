@@ -1037,6 +1037,17 @@ pub fn dupe_ids() -> std::collections::HashSet<String> {
 
 /// Keep a group-referenced card when there is exactly one, minimizing membership edits.
 fn merge_survivor(cards: &[Value], inventory: &[Value]) -> Result<usize, String> {
+    merge_survivor_keeping(cards, inventory, None)
+}
+
+/// The card that survives: `keep` names it (the server id of one of `cards`) when the user or
+/// the assistant chose it, else a group-referenced card when there is exactly one, else the
+/// newest by its update time.
+fn merge_survivor_keeping(cards: &[Value], inventory: &[Value], keep: Option<&str>) -> Result<usize, String> {
+    if let Some(id) = keep {
+        return cards.iter().position(|card| card["id"].as_str() == Some(id))
+            .ok_or_else(|| "The card to keep is not one of the contacts being merged.".to_string());
+    }
     let mut referenced = cards.iter().enumerate().filter(|(_, card)| {
         inventory.iter().any(|group| crate::contacts::is_member(group, card))
     });
@@ -1080,7 +1091,13 @@ pub(crate) struct ContactMerge {
 }
 
 pub(crate) fn merge_with_references(cards: &[Value], inventory: &[Value], name_from: Option<&str>) -> Result<ContactMerge, String> {
-    let keep = merge_survivor(cards, inventory)?;
+    merge_with_references_keeping(cards, inventory, name_from, None)
+}
+
+/// [`merge_with_references`] with the surviving card named (`keep`, a server id of one of
+/// `cards`) instead of the default group-referenced/newest choice.
+pub(crate) fn merge_with_references_keeping(cards: &[Value], inventory: &[Value], name_from: Option<&str>, keep: Option<&str>) -> Result<ContactMerge, String> {
+    let keep = merge_survivor_keeping(cards, inventory, keep)?;
     let plan = merge_fields(cards, keep, name_from)?;
     let destroy: Vec<_> = plan.others.iter().map(|card| card["id"].clone()).collect();
     let mut update = Map::new();
