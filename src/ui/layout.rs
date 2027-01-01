@@ -220,18 +220,23 @@ pub struct Saved {
     pub list: Option<String>,
     pub assistant_width: Option<f32>,
     pub compose_window: Option<ComposeWindow>,
-    /// Where the app-switcher rail sits: the left column (default), horizontally right of the
-    /// search field in the title row, or hidden.
+    /// Where the app-switcher rail sits: horizontally beside the search field in the title row
+    /// (default), the left column, or hidden.
     pub rail: RailMode,
 }
 
 /// Where the app-switcher rail is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RailMode { #[default] Left, Top, Hidden }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailMode { Left, Top, Hidden }
+
+impl Default for RailMode {
+    /// Horizontally beside the search field: keeps the left column free for the sidebar.
+    fn default() -> Self { RailMode::Top }
+}
 
 impl RailMode {
     pub fn parse(s: &str) -> RailMode {
-        match s { "top" => RailMode::Top, "hidden" => RailMode::Hidden, _ => RailMode::Left }
+        match s { "left" => RailMode::Left, "hidden" => RailMode::Hidden, "top" => RailMode::Top, _ => RailMode::default() }
     }
     pub fn as_str(self) -> &'static str {
         match self { RailMode::Left => "left", RailMode::Top => "top", RailMode::Hidden => "hidden" }
@@ -258,7 +263,7 @@ impl Saved {
         }
         if let Some(w) = self.assistant_width { v["assistantWidth"] = json!(assistant_width(w)); }
         if let Some(cw) = &self.compose_window { v["composeWindow"] = cw.to_json(); }
-        if self.rail != RailMode::Left { v["rail"] = json!(self.rail.as_str()); }
+        if self.rail != RailMode::default() { v["rail"] = json!(self.rail.as_str()); }
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
 }
