@@ -713,88 +713,51 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MailWeb;
 
-/// macOS: a page drawn by Servo as an AppKit composition layer (`mac_servo.rs`).
-#[cfg(all(target_os = "macos", feature = "servo-reader"))]
-pub mod mac_servo;
+/// `ready:` from the shell: the show and, when the shell said it, the page's own background
+/// (`ready:5:rgb(1, 2, 3)`); an older `ready:5` has none.
+pub fn parse_ready(spec: &str) -> Option<(u64, Option<[u8; 3]>)> {
+    match spec.split_once(':') {
+        Some((n, bg)) => Some((n.parse().ok()?, css_rgb(bg))),
+        None => Some((spec.parse().ok()?, None)),
+    }
+}
 
-#[cfg(all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader")))]
-mod linux;
-#[cfg(all(target_os = "linux", any(feature = "linux-web", feature = "servo-reader")))]
-pub use linux::MailWeb;
-
-/// Linux: a page drawn by Servo as a pixel composition layer (`linux_servo.rs`).
-#[cfg(all(target_os = "linux", feature = "servo-reader"))]
-pub mod linux_servo;
-
-pub mod layer_input;
-
-/// Servo as the pages' engine, opt in (docs/SERVO-READER-PLAN.md).
-#[cfg(feature = "servo-reader")]
-pub mod servo;
-pub use layer_input::parse_ready;
+/// A CSS `#rrggbb` or `rgb()`/`rgba()` (opaque) colour.
+fn css_rgb(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim();
+    if let Some(h) = s.strip_prefix('#') {
+        if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+        return Some([byte(0)?, byte(2)?, byte(4)?]);
+    }
+    let inner = s.strip_prefix("rgba(").or_else(|| s.strip_prefix("rgb("))?.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if !(parts.len() == 3 || parts.len() == 4) { return None; }
+    if parts.len() == 4 {
+        let a: f32 = parts[3].parse().ok()?;
+        if a < 1.0 { return None; }
+    }
+    let ch = |p: &str| p.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=255.0).contains(v)).map(|v| v.round() as u8);
+    Some([ch(parts[0])?, ch(parts[1])?, ch(parts[2])?])
+}
 
 /// The message pages the reader's view keeps to show again at once (c18-switch-speed).
 pub mod warm;
 
-/// Windows: the pages as composition layers (`win_layer.rs`).
-#[cfg(windows)]
-pub mod win_layer;
+/// Whether Servo is requested (always false: this fork renders HTML with WKWebView only).
+pub fn servo_pages() -> bool { false }
 
-/// Windows: a page drawn by Servo as a composition layer (`win_servo.rs`).
-#[cfg(all(windows, feature = "servo-reader"))]
-pub mod win_servo;
+/// Whether Servo is ready (never).
+pub fn servo_ready() -> bool { false }
 
-/// The Files preview's documents (Windows: wry's custom protocol, or the layer's own filter).
-#[cfg(windows)]
-const FILE_ORIGIN: &str = "https://mdmail-file.localhost";
+/// Whether Servo is starting (never).
+pub fn servo_starting() -> bool { false }
 
-/// Whether the message pages are requested to use Servo (feature `servo-reader`: asked for,
-/// and the engine has not failed or timed out). Use [`servo_ready`] before skipping async
-/// system-engine startup so Windows does not stall while Servo initializes off-thread (SL-09).
-pub fn servo_pages() -> bool {
-    #[cfg(feature = "servo-reader")]
-    { servo::wanted() }
-    #[cfg(not(feature = "servo-reader"))]
-    { false }
-}
+/// Servo's state for the automation probe (none).
+pub fn servo_status() -> Option<String> { None }
 
-/// Whether Servo is both requested and finished off-thread initialization (ready to create
-/// views immediately).
-pub fn servo_ready() -> bool {
-    #[cfg(feature = "servo-reader")]
-    { servo::wanted() && servo::is_ready() }
-    #[cfg(not(feature = "servo-reader"))]
-    { false }
-}
-
-/// Whether Servo is requested and currently initializing off the UI thread (transient state,
-/// never stored as a permanent error: SL-10).
-pub fn servo_starting() -> bool {
-    #[cfg(feature = "servo-reader")]
-    { servo::wanted() && servo::is_starting() }
-    #[cfg(not(feature = "servo-reader"))]
-    { false }
-}
-
-/// For the automation's `reader` probe: Servo's state ("servo", "servo untried", "servo failed:
-/// why"), or None when the build has no Servo.
-pub fn servo_status() -> Option<String> {
-    #[cfg(feature = "servo-reader")]
-    { Some(servo::status()) }
-    #[cfg(not(feature = "servo-reader"))]
-    { None }
-}
-
-/// Whether the pages are composition layers now: menus and dialogs draw over them, nothing is
-/// parked, and the window gives them the pointer.
-pub fn layers_active() -> bool {
-    #[cfg(windows)]
-    { win_layer::active() }
-    #[cfg(all(not(windows), feature = "servo-reader"))]
-    { servo::layers_active() }
-    #[cfg(not(any(windows, feature = "servo-reader")))]
-    { false }
-}
+/// Whether the pages are composition layers now (never: a native child view is always used).
+pub fn layers_active() -> bool { false }
 
 #[cfg(windows)]
 pub use imp::MailWeb;

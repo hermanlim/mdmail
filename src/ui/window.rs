@@ -45,9 +45,7 @@ mod copy_account;
 mod textboxes;
 mod thread_web;
 mod page_keys;
-// the message pages as composition layers (Windows, and Linux/macOS with Servo)
-#[cfg(any(windows, feature = "servo-reader"))]
-mod layers;
+        // (macOS only: this fork renders HTML with WKWebView)
 mod winmenu;
 #[cfg(test)]
 mod safety_tests;

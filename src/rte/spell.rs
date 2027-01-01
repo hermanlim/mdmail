@@ -134,10 +134,15 @@ mod sys {
     }
 }
 
-// Linux: hunspell through the platform layer (nothing underlined without it)
-#[cfg(not(windows))]
+// macOS: no system spell checker wired up yet (nothing underlined)
 mod sys {
-    pub use crate::platform::hunspell::{create, user_locale, Checker};
+    pub struct Checker;
+    pub fn user_locale() -> String { String::new() }
+    pub fn create(_tag: &str) -> Option<Checker> { None }
+    impl Checker {
+        pub fn check(&self, _text: &str) -> Vec<(u32, u32)> { vec![] }
+        pub fn suggest(&self, _word: &str) -> Vec<String> { vec![] }
+    }
 }
 
 struct State {

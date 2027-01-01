@@ -12,15 +12,10 @@
 //! | folders              | %APPDATA% / %LOCALAPPDATA%              | $XDG_CONFIG_HOME / $XDG_DATA_HOME                  |
 use std::path::{Path, PathBuf};
 
-pub mod hunspell;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub mod dns;
-#[cfg(unix)]
-pub mod unix_instance;
 #[cfg(target_os = "macos")]
+pub mod dns;
+pub mod unix_instance;
 pub mod macos;
-#[cfg(windows)]
-pub mod win;
 
 /// The computer's IANA time zone, for calendar times and assistant prompts.
 pub fn local_tz() -> String {
