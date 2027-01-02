@@ -3005,6 +3005,13 @@ impl Page {
             if let FormValue::Text(text) = v { self.other_address_input = text; }
             return Act::Redraw;
         }
+        // encrypted files: a local (per-computer) switch, never a server setting
+        if r.key == "encryptedFiles.enabled" {
+            let on = matches!(v, FormValue::Bool(true));
+            let res = crate::encrypted_files_store::set_enabled(on);
+            self.load();
+            return match res { Ok(()) => Act::Applied(r.key), Err(e) => Act::Say(e) };
+        }
         // a server-backed row: the window writes it through server_settings
         let json_of = |v: &FormValue| match v {
             FormValue::Bool(b) => json!(b),

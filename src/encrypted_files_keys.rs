@@ -111,6 +111,22 @@ pub fn decrypt_for_self(bytes: &[u8]) -> Result<(crate::encrypted_files::FileMet
     crate::encrypted_files::decrypt_bytes(&ck, bytes)
 }
 
+/// Whether the server blob starts with the encrypted-files magic (a small prefix download).
+pub fn blob_is_encrypted(c: &crate::jmap::Client, acc: &str, blob: &str, mime: &str) -> bool {
+    c.download_prefix(acc, blob, mime, 8).map(|b| crate::encrypted_files::looks_encrypted(&b)).unwrap_or(false)
+}
+
+/// Download a blob and, when it is an encrypted-files container, decrypt it on this computer.
+pub fn download_decrypted(c: &crate::jmap::Client, acc: &str, blob: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
+    let bytes = c.download_from(acc, blob, name, mime).map_err(|e| e.to_string())?;
+    if crate::encrypted_files::looks_encrypted(&bytes) {
+        let (_meta, plain) = decrypt_for_self(&bytes)?;
+        Ok(plain.to_vec())
+    } else {
+        Ok(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

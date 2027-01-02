@@ -343,7 +343,7 @@ impl Shell {
                         self.status = format!("Opening {name}\u{2026}").as_info();
                         let c = client.clone();
                         std::thread::spawn(move || {
-                            let res = open_copy(&name, |out| c.download_to(&acc, &blob, &name, &mime, out).map(|_| ()));
+                            let res = open_copy(&name, |out| download_file_into(&c, &acc, &blob, &name, &mime, out));
                             post::hop(move |sh, cx| {
                                 if !sh.is_live(&c) { return; }
                                 match res {
@@ -1633,13 +1633,24 @@ fn save_blob(c: &jmap::Client, acc: &str, blob: &str, name: &str, mime: &str, pa
     // the part file goes on any way out but the rename (an error, a panic)
     let mut guard = crate::files_x::PartGuard { part, keep: false };
     let mut out = std::io::BufWriter::new(file);
-    c.download_to(acc, blob, name, mime, &mut out)
+    download_file_into(c, acc, blob, name, mime, &mut out)
         .and_then(|_| out.into_inner().map_err(|e| e.to_string()))
         .and_then(|f| f.sync_all().map_err(|e| e.to_string()))
         .and_then(|_| std::fs::rename(&guard.part, path).map_err(|e| e.to_string()))?;
     guard.keep = true;
     let _ = crate::platform::mark_from_internet(path);
     Ok(())
+}
+
+/// Stream a Files blob to `out`; encrypted-files containers are unlocked and decrypted here
+/// on this computer first. Plain files keep the streaming path.
+fn download_file_into(c: &jmap::Client, acc: &str, blob: &str, name: &str, mime: &str, out: &mut dyn std::io::Write) -> Result<(), String> {
+    if crate::encrypted_files_keys::blob_is_encrypted(c, acc, blob, mime) {
+        let data = crate::encrypted_files_keys::download_decrypted(c, acc, blob, name, mime)?;
+        out.write_all(&data).map_err(|e| e.to_string())
+    } else {
+        c.download_to(acc, blob, name, mime, out).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 /// A file to open: written by `fill` into its own new folder under the mail temp folder (no

@@ -668,7 +668,17 @@ pub fn rows(st: &State) -> Option<Vec<SettingRow>> {
     smime_rows(st, &mut out);
     pgp_rows(st, &mut out);
     rkeys_rows(st, &mut out);
+    encrypted_files_rows(&mut out);
     Some(out)
+}
+
+fn encrypted_files_rows(out: &mut Vec<SettingRow>) {
+    out.push(row("section", "", "Encrypted files",
+        "Encrypt files uploaded from mdmail on this computer before they reach the server. Your S/MIME or OpenPGP key unlocks them; if that key is lost the files cannot be opened.",
+        "", false));
+    out.push(row("toggle", "encryptedFiles.enabled", "Encrypt files I upload",
+        "Applies to new uploads from this computer. Existing files are left as they are.",
+        "", crate::encrypted_files_store::enabled()));
 }
 
 fn password_rows(st: &State, out: &mut Vec<SettingRow>) {

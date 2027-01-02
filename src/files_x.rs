@@ -438,8 +438,15 @@ pub fn run_upload(c: &Client, t: &UploadTarget, job: Job, choices: &HashMap<Stri
     let (mut done, mut skipped, mut failed) = (0usize, 0usize, vec![]);
     let put = |path: &std::path::Path, name: &str| -> Result<String, String> {
         let t = crate::compose::mime_for(name);
-        // streamed from the file, never read whole into memory
-        c.upload_file_to(acc, path, t).map(|(blob, _)| blob)
+        if crate::encrypted_files_store::enabled() {
+            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let meta = crate::encrypted_files::FileMeta { name: name.to_string(), mime: t.to_string(), size: data.len() as u64, created: String::new() };
+            let sealed = crate::encrypted_files_keys::encrypt_for_self(&data, &meta)?;
+            c.upload_to(acc, sealed, "application/octet-stream").map(|(blob, _)| blob)
+        } else {
+            // streamed from the file, never read whole into memory
+            c.upload_file_to(acc, path, t).map(|(blob, _)| blob)
+        }
     };
     let res: Result<(), String> = (|| {
         match job {
@@ -588,7 +595,11 @@ pub fn save_zip(plan: &ZipPlan, target: &std::path::Path, job: &ZipJob,
 /// Download a plan as one zip at `target`, streamed from the server as it is written (Bulwark
 /// downloadZip); blocking. The message to show, and whether it is an error.
 pub fn download_zip(c: &Client, plan: &ZipPlan, target: &std::path::Path, zip_name: &str, job: &ZipJob, progress: &mut dyn FnMut(f32, &str)) -> (String, bool) {
-    let mut fetch = |f: &ZipFile, out: &mut dyn std::io::Write| c.download_to(&f.acc, &f.blob, &f.name, &f.mime, out);
+    let mut fetch = |f: &ZipFile, out: &mut dyn std::io::Write| {
+        let data = crate::encrypted_files_keys::download_decrypted(c, &f.acc, &f.blob, &f.name, &f.mime)?;
+        out.write_all(&data).map_err(|e| e.to_string())?;
+        Ok(data.len() as u64)
+    };
     match save_zip(plan, target, job, &mut fetch, progress) {
         Ok(()) => (format!("Saved {zip_name}"), false),
         Err(_) if job.cancelled() => ("Download cancelled".into(), false),
@@ -629,7 +640,13 @@ pub fn new_file_plan(c: &Client, cwd: &str, typed: &str) -> Result<(String, bool
 
 /// Create the empty text file (Bulwark createFile: an empty text/plain blob, then the node).
 pub fn create_new_file(c: &Client, draft: bool, acc: &str, parent: Option<&str>, name: &str) -> Result<String, String> {
-    let (blob, _) = c.upload_to(acc, vec![], "text/plain")?;
+    let (blob, _) = if crate::encrypted_files_store::enabled() {
+        let meta = crate::encrypted_files::FileMeta { name: name.to_string(), mime: "text/plain".into(), size: 0, created: String::new() };
+        let sealed = crate::encrypted_files_keys::encrypt_for_self(&[], &meta)?;
+        c.upload_to(acc, sealed, "application/octet-stream")?
+    } else {
+        c.upload_to(acc, vec![], "text/plain")?
+    };
     create_text_node(c, draft, acc, parent, name, &blob)
 }
 

@@ -635,11 +635,25 @@ pub fn node_can_thumb(n: &Value, fs: &FilesSettings) -> bool {
 /// Fetch and scale down an image file's thumbnail (blocking). `Err(true)`: the file is not a
 /// picture that can be drawn (not worth asking for again); `Err(false)`: the download failed.
 pub fn fetch_thumb(c: &Client, acc: &str, blob: &str, name: &str, mime: &str) -> Result<Raster, bool> {
+    if blob_is_encrypted(c, acc, blob, mime) {
+        return match download_decrypted(c, acc, blob, name, mime) {
+            Ok(b) => thumbnail(name, mime, &b).ok_or(true),
+            Err(_) => Err(true),
+        };
+    }
     match c.download_prefix(acc, blob, mime, MAX_THUMB_BYTES as usize) {
         Ok(b) if b.len() as u64 <= MAX_THUMB_BYTES => thumbnail(name, mime, &b).ok_or(true),
         Ok(_) => Err(true),
         Err(_) => Err(false),
     }
+}
+
+fn blob_is_encrypted(c: &Client, acc: &str, blob: &str, mime: &str) -> bool {
+    crate::encrypted_files_keys::blob_is_encrypted(c, acc, blob, mime)
+}
+
+fn download_decrypted(c: &Client, acc: &str, blob: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
+    crate::encrypted_files_keys::download_decrypted(c, acc, blob, name, mime)
 }
 
 /// The bytes a thumbnail takes in the cache.
@@ -795,6 +809,10 @@ pub fn load_preview(c: &Client, acc: &str, blob: &str, mime: &str, kind: Kind) -
 /// attachment (`Remote::Never`), the reader's policy for a file in Files.
 pub fn load_preview_with(c: &Client, acc: &str, blob: &str, mime: &str, kind: Kind, allow_remote: bool) -> Shown {
     (|| -> Result<Shown, String> {
+        if blob_is_encrypted(c, acc, blob, mime) {
+            let bytes = download_decrypted(c, acc, blob, "file", mime)?;
+            return Ok(preview_bytes_with(&bytes, mime, kind, allow_remote));
+        }
         if kind == Kind::Eml { return Ok(eml_preview_with(&crate::reader::parse_eml_preview(c, acc, blob)?, allow_remote)); }
         // the server reads the calendar (in the blob's own account); one it cannot read shows as
         // its text

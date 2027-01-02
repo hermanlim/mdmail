@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 pub const MAGIC: &[u8; 8] = b"MDME1\0\0\0";
+
+/// Whether a downloaded blob starts with the encrypted-files magic.
+pub fn looks_encrypted(bytes: &[u8]) -> bool { bytes.len() >= 8 && &bytes[..8] == MAGIC }
 pub const VERSION: u8 = 1;
 pub const ALG_AES_256_GCM: u8 = 1;
 pub const CHUNK_DEFAULT: usize = 1024 * 1024;
