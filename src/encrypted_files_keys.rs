@@ -65,6 +65,52 @@ pub fn unwrap_own(wraps: &[Wrap], smime: Option<&crate::smime::Key>, pgp_keys: &
     None
 }
 
+/// Wrap `ck` to the user's own S/MIME identity, else their OpenPGP secret key.
+/// Until a generated file identity exists, the mail identity is the file identity.
+pub fn wrap_own(ck: &[u8; 32]) -> Result<Wrap, String> {
+    if let Some(key) = crate::smime::load() {
+        return wrap_smime(ck, &key.cert);
+    }
+    let pgp_keys = pgp_api::load_keys();
+    if let Some(secret) = pgp_keys.first() {
+        return wrap_pgp(ck, &secret.to_public_key());
+    }
+    Err("No S/MIME or OpenPGP key is set. Import your S/MIME key or PGP key first, or create a file identity key.".into())
+}
+
+/// Wrap `ck` to a recipient already in Settings › Password & sign-in › Recipient keys,
+/// preferring their S/MIME certificate, then their OpenPGP key.
+pub fn wrap_recipient(ck: &[u8; 32], email: &str) -> Result<Wrap, String> {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() { return Err("Enter the recipient's email address.".into()); }
+    let store = crate::secure_send::store();
+    let emails = vec![email.clone()];
+    if let Ok(certs) = store.smime_for(&emails) {
+        if let Some(cert) = certs.first() { return wrap_smime(ck, cert); }
+    }
+    if let Ok(keys) = store.pgp_for(&emails) {
+        if let Some(key) = keys.first() { return wrap_pgp(ck, key); }
+    }
+    Err(format!("No S/MIME certificate or OpenPGP public key is stored for {email}. Import one in Settings › Password & sign-in › Recipient keys first."))
+}
+
+/// Encrypt a file for the user alone (one self wrap), generating its content key.
+pub fn encrypt_for_self(plaintext: &[u8], meta: &crate::encrypted_files::FileMeta) -> Result<Vec<u8>, String> {
+    let ck = crate::encrypted_files::generate_key()?;
+    let wrap = wrap_own(&ck)?;
+    crate::encrypted_files::encrypt_bytes(&ck, plaintext, meta, &[wrap], None)
+}
+
+/// Unlock and decrypt a container with the user's own stored S/MIME or OpenPGP key.
+pub fn decrypt_for_self(bytes: &[u8]) -> Result<(crate::encrypted_files::FileMeta, zeroize::Zeroizing<Vec<u8>>), String> {
+    let env = crate::encrypted_files::read_envelope(bytes)?;
+    let smime_key = crate::smime::load();
+    let pgp_keys = pgp_api::load_keys();
+    let ck = unwrap_own(&env.preamble.wraps, smime_key.as_ref(), &pgp_keys)
+        .ok_or_else(|| "No key on this computer can unlock this file.".to_string())?;
+    crate::encrypted_files::decrypt_bytes(&ck, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
