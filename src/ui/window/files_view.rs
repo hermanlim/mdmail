@@ -981,7 +981,34 @@ impl Shell {
                             None => Ok(blob.clone()),
                             Some(req) => c.call(req).and_then(|r| crate::reader::copied_blob(&Value::from(r), &blob)),
                         };
-                        match res { Ok(b) => atts.push(att(n, b)), Err(e) => { err = Some(format!("{}: {e}", n["name"].as_str().unwrap_or(""))); break; } }
+                        match res {
+                            Ok(b) => {
+                                let name = n["name"].as_str().unwrap_or("file");
+                                let mime = files::mime(n);
+                                if crate::encrypted_files_keys::blob_is_encrypted(&c, &writing.account, &b, &mime) {
+                                    // attach the plaintext, never the ciphertext, as a new email attachment blob
+                                    let raw = match c.download_from(&writing.account, &b, name, &mime) {
+                                        Ok(raw) => raw,
+                                        Err(e) => { err = Some(format!("{name}: {e}")); break; }
+                                    };
+                                    match crate::encrypted_files_keys::decrypt_for_self(&raw) {
+                                        Ok((meta, plain)) => match c.upload_to(&writing.account, plain.to_vec(), &mime) {
+                                            Ok((nb, _)) => atts.push(crate::jmap::Attachment {
+                                                blob_id: nb,
+                                                name: meta.name,
+                                                mime: meta.mime,
+                                                size: meta.size as usize,
+                                            }),
+                                            Err(e) => { err = Some(format!("{name}: {e}")); break; }
+                                        },
+                                        Err(e) => { err = Some(format!("{name}: {e}")); break; }
+                                    }
+                                } else {
+                                    atts.push(att(n, b));
+                                }
+                            }
+                            Err(e) => { err = Some(format!("{}: {e}", n["name"].as_str().unwrap_or(""))); break; }
+                        }
                     }
                     post::hop(move |sh, cx| {
                         // into the composer it was picked for, open or parked (`window/dock.rs`)
