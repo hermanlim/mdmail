@@ -1,6 +1,7 @@
 # Encrypted Files — feature project plan
 
-Status: planned (design agreed in principle; not implemented)
+Status: milestone 2 (container + crypto core, S/MIME/PGP wrap adapters) implemented and tested;
+remaining milestones not started yet
 Owner: Dada / Sora, mdmail fork
 Scope: mdmail's Files view and Stalwart JMAP file storage (FileNode + blobs)
 
